@@ -48,8 +48,9 @@ jobs:
 
       # ---- 合并上游 ----
       # 我们的改动几乎全是新增文件，只有 NetworkProxyPatch.kt 有几行插入，
-      # 正常情况能自动合并。真冲突就放弃合并、按现有代码构建并在日志里报警，
-      # 免得上游一次重构就把自动更新彻底卡死。
+      # 正常情况能自动合并。已知的那批冲突（文档、清单、Crowdin 翻译追加）由
+      # resolve_merge_conflicts.py 自动解决；脚本也处理不了才放弃合并、按现有
+      # 代码构建并在日志里报警，免得上游一次重构就把自动更新彻底卡死。
       - name: Merge upstream
         id: upstream
         run: |
@@ -62,6 +63,12 @@ jobs:
           if git merge --no-edit upstream/main; then
             echo "merged=true" >> "$GITHUB_OUTPUT"
             echo "已合并上游 main @ $UPSTREAM_SHA"
+          elif python3 .github/scripts/resolve_merge_conflicts.py; then
+            # README/CHANGELOG/清单/翻译文件这类可安全自动解决的冲突，交给脚本处理，
+            # 否则每次上游发版都要人工合一次。
+            git commit --no-edit -m "chore: 自动合并上游 main @ $UPSTREAM_SHA"
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+            echo "已合并上游 main @ $UPSTREAM_SHA（冲突已自动解决）"
           else
             git merge --abort || true
             echo "merged=false" >> "$GITHUB_OUTPUT"
