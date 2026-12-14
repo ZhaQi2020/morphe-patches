@@ -2930,6 +2930,4 @@ Tap here to open OpenRouter.ai"</string>
     <string name="morphe_local_proxy_status_summary">Current node. Tap to fetch the subscription and re-measure</string>
     <string name="morphe_local_proxy_nodes_title">Choose node</string>
     <string name="morphe_local_proxy_nodes_summary">Pick the node to lock onto. Without a manual pick the fastest probed node is locked once</string>
-    <string name="morphe_local_proxy_auto_reselect_title">Auto reselect</string>
-    <string name="morphe_local_proxy_auto_reselect_summary">Off by default. Turns back on the old behaviour: refetch the subscription and switch nodes every 30 minutes, which changes your exit IP</string>
 </resources>

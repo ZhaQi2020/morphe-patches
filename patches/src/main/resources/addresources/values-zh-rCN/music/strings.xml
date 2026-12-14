@@ -1462,8 +1462,6 @@ Second \"item\" text"</string>
   <string name="morphe_local_proxy_status_summary">当前节点。点按可立即拉取订阅并重新测速</string>
   <string name="morphe_local_proxy_nodes_title">选择节点</string>
   <string name="morphe_local_proxy_nodes_summary">测速后自己挑一个节点锁定。不挑就用测速最快的那一个锁定</string>
-  <string name="morphe_local_proxy_auto_reselect_title">自动重选</string>
-  <string name="morphe_local_proxy_auto_reselect_summary">默认关闭。打开后恢复旧行为：每 30 分钟重新拉订阅并换节点，出口 IP 会变</string>
   <string name="morphe_local_proxy_screen_summary">在 App 内运行 VLESS(WS/TLS) 客户端，并自动停在延迟最低的节点上</string>
   <string name="morphe_local_proxy_enabled_title">启用内置代理</string>
   <string name="morphe_local_proxy_sub_url_title">订阅地址</string>

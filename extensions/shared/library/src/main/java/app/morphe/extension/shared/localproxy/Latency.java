@@ -227,21 +227,18 @@ public class Latency {
         if (pool.isEmpty()) return pool;
 
         List<Node> verified = new ArrayList<>();
-        int tried = 0;
-        // 先测 TCP 最快的一批；全挂了再拿剩下的补一轮，避免"最快的那批恰好都是坏节点"。
-        while (tried < pool.size() && verified.isEmpty()) {
-            int end = Math.min(tried + ProxyConfig.PROBE_HTTP_CANDIDATES, pool.size());
-            List<Node> batch = new ArrayList<>(pool.subList(tried, end));
-            tried = end;
-            List<Node> passed = probeBatch(batch);
-            verified.addAll(passed);
+        // 每一批都要跑完，不能"有通过就收工"。旧逻辑一旦最快那批里有一个通了就停，
+        // 于是每次只测了 8 个，列表里剩下的全被标成"未通过"，看着像节点全坏。
+        for (int i = 0; i < pool.size(); i += ProxyConfig.PROBE_HTTP_CANDIDATES) {
+            int end = Math.min(i + ProxyConfig.PROBE_HTTP_CANDIDATES, pool.size());
+            verified.addAll(probeBatch(new ArrayList<>(pool.subList(i, end))));
         }
         sortByLatency(verified);
         return verified;
     }
 
     private static List<Node> probeBatch(List<Node> batch) {
-        ExecutorService pool = Executors.newFixedThreadPool(Math.min(4, batch.size()));
+        ExecutorService pool = Executors.newFixedThreadPool(Math.min(6, batch.size()));
         List<Future<?>> fs = new ArrayList<>();
         for (final Node n : batch) {
             fs.add(pool.submit(new Callable<Void>() {

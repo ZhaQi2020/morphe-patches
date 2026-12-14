@@ -28,8 +28,9 @@ import java.util.Set;
  *   1) 只测速一次，选最快的节点并**锁定**，之后不再自行更换 —— 出口 IP 频繁变化会被
  *      YouTube / YT Music 判成"多人在用同一账号"，风控提示就是这么来的；
  *   2) 用户可以在设置里打开节点列表手动指定节点；
- *   3) 只有当前节点在 2 分钟内连续失败 8 次，才自动换到探测通过的备用节点；
- *   4) 「自动重选」开关默认关闭，打开后才恢复旧的"定时拉订阅 + 重选"行为。
+ *   3) 节点失效也**不自动换**，只在状态行提示「可能失效，请手动换」——任何自动换都会
+ *      让出口 IP 在用户不知情时改变，这正是风控提示的来源；
+ *   4) 换节点的唯一途径是用户点「选择节点」里的某一行，代码里不存在定时重选和故障切换。
  *
  * 拉订阅与测速是两个独立动作：拉订阅负责从订阅地址解析节点，测速只测当前列表。
  * 两者都不会在后台偷偷发生，唯一例外是冷启动且本地没有任何缓存时自动跑一次。
@@ -43,9 +44,6 @@ public final class ProxyHost {
     /** 判定节点失效：窗口内累计的隧道失败次数。 */
     private static final int FAIL_COUNT = 8;
     private static final long FAIL_WINDOW_MS = 2L * 60L * 1000L;
-
-    /** 备用节点一次探测的候选数。 */
-    private static final int FAILOVER_CANDIDATES = ProxyConfig.PROBE_HTTP_CANDIDATES;
 
     private static final Object LOCK = new Object();
 
@@ -160,7 +158,7 @@ public final class ProxyHost {
         new Thread(new Runnable() {
             public void run() {
                 try {
-                    if (fetchAndProbe()) applyAfterProbe(false);
+                    if (fetchAndProbe()) applyAfterProbe();
                 } catch (Throwable t) {
                     lastAction = "拉取订阅失败：" + t;
                     ProxyLog.w("拉取订阅失败: " + t);
@@ -198,7 +196,7 @@ public final class ProxyHost {
                         NodeStore.save(target, findByKey(target, lockedKey));
                     }
                     lastAction = "测速完成，可用 " + countPassed(target) + " 个";
-                    applyAfterProbe(false);
+                    applyAfterProbe();
                 } catch (Throwable t) {
                     lastAction = "测速失败：" + t;
                     ProxyLog.w("测速失败: " + t);
@@ -290,12 +288,11 @@ public final class ProxyHost {
         if (cached.isEmpty()) {
             lastAction = "首次启动，正在拉取订阅…";
             ProxyLog.i("没有节点缓存，自动拉取订阅并测速一次");
-            if (fetchAndProbe()) applyAfterProbe(false);
+            if (fetchAndProbe()) applyAfterProbe();
         }
     }
 
     private static void monitor(VlessServer s) {
-        long lastAuto = System.currentTimeMillis();
         int lastSeen = s.tunnelFailures;
         int windowBase = -1;
         long windowStart = 0L;
@@ -309,6 +306,8 @@ public final class ProxyHost {
                 return;
             }
 
+            // 只统计、只提示，绝不换节点。换出口 IP 会被目标站当成异地登录，
+            // 必须由用户自己决定什么时候换。
             int now = s.tunnelFailures;
             if (now != lastSeen) {
                 if (windowBase < 0) {
@@ -322,68 +321,19 @@ public final class ProxyHost {
                     windowBase = -1;
                 } else if (lastSeen - windowBase >= FAIL_COUNT) {
                     windowBase = -1;
-                    failover(s);
+                    lastAction = "当前节点 2 分钟内失败 " + FAIL_COUNT
+                            + " 次，可能已失效，请到「选择节点」手动换一个";
+                    ProxyLog.w(lastAction);
                 }
             }
-
-            if (autoReselect() && System.currentTimeMillis() - lastAuto >= ProxyConfig.REFRESH_MS) {
-                lastAuto = System.currentTimeMillis();
-                ProxyLog.i("「自动重选」已开启，重新拉订阅并测速");
-                if (fetchAndProbe()) applyAfterProbe(true);
-            }
         }
-    }
-
-    /** 当前节点连续失败：真探测一批备用节点，通过才切。 */
-    private static void failover(VlessServer s) {
-        ProxyLog.w("当前节点连续失败 " + FAIL_COUNT + " 次，开始寻找备用节点");
-        List<Node> candidates = new ArrayList<>();
-        String locked;
-        synchronized (LOCK) {
-            locked = lockedKey;
-            for (Node n : nodeList) {
-                if (n.server.isEmpty()) continue;
-                if (key(n).equals(locked)) continue;
-                if (n.latency <= 0) continue;
-                candidates.add(n);
-            }
-        }
-        if (candidates.isEmpty()) {
-            lastAction = "当前节点连不上，列表里没有备用节点，请手动选择";
-            ProxyLog.w(lastAction);
-            return;
-        }
-
-        sortByLatency(candidates);
-        if (candidates.size() > FAILOVER_CANDIDATES) {
-            candidates = new ArrayList<>(candidates.subList(0, FAILOVER_CANDIDATES));
-        }
-
-        List<Node> ok = Latency.probeThrough(candidates);
-        if (ok.isEmpty()) {
-            lastAction = "备用节点探测均未通过，继续用当前节点";
-            ProxyLog.w(lastAction);
-            return;
-        }
-
-        Node best = ok.get(0);
-        synchronized (LOCK) {
-            s.setNode(best);
-            current = best;
-            lockedKey = key(best);
-            saveLocked(lockedKey);
-        }
-        s.tunnelFailures = 0;
-        lastAction = "原节点失效，已切到 " + best.label();
-        ProxyLog.i(lastAction);
     }
 
     /**
-     * 测速完成后的节点归属决策。
-     *
-     * @param autoMode 自动重选模式：直接切最快；否则只在「锁定节点已不在列表」时才切。
+     * 测速完成后的节点归属决策：锁定节点还在列表里就一律不动。
+     * 只有锁定节点已从订阅里消失（用户刚点了拉订阅/测速）才切到最快的可用节点。
      */
-    private static void applyAfterProbe(boolean autoMode) {
+    private static void applyAfterProbe() {
         VlessServer s = server;
         if (s == null) return;
 
@@ -397,20 +347,6 @@ public final class ProxyHost {
             return;
         }
         sortByLatency(usable);
-
-        if (autoMode) {
-            Node best = usable.get(0);
-            synchronized (LOCK) {
-                s.setNode(best);
-                current = best;
-                lockedKey = key(best);
-                saveLocked(lockedKey);
-            }
-            s.tunnelFailures = 0;
-            lastAction = "自动重选到 " + best.label();
-            ProxyLog.i(lastAction);
-            return;
-        }
 
         Node lockedNow;
         synchronized (LOCK) {
@@ -463,6 +399,7 @@ public final class ProxyHost {
 
     /** TCP 测速 + 真实探测，结果写回同一批 Node（含 passed 标记），并按可用优先排序。 */
     private static void probeList(List<Node> nodes) {
+        VlessProbe.resetBlacklist(); // 每次测速都从干净状态开始
         Latency.probeAll(nodes);
         sortByLatency(nodes);
 
@@ -475,11 +412,7 @@ public final class ProxyHost {
         Set<String> ok = new HashSet<>();
         for (Node n : verified) ok.add(key(n));
         for (Node n : nodes) {
-            if (ok.contains(key(n))) {
-                n.passed = true;
-            } else if (n.latency > 0) {
-                n.passed = false;
-            }
+            n.passed = ok.contains(key(n));
         }
 
         Collections.sort(nodes, new Comparator<Node>() {
@@ -637,14 +570,6 @@ public final class ProxyHost {
             return LocalProxySettings.ENABLED.get();
         } catch (Throwable t) {
             return true;
-        }
-    }
-
-    private static boolean autoReselect() {
-        try {
-            return LocalProxySettings.AUTO_RESELECT.get();
-        } catch (Throwable t) {
-            return false;
         }
     }
 

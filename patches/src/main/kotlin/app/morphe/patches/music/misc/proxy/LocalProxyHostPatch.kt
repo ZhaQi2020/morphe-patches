@@ -69,7 +69,6 @@ val localProxyHostPatch = patch(
                         selectable = true,
                         tag = "app.morphe.extension.shared.localproxy.LocalProxyNodePreference"
                     ),
-                    SwitchPreference("morphe_local_proxy_auto_reselect", summary = true)
                 )
             )
         )

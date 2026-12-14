@@ -49,6 +49,11 @@ public final class VlessProbe {
         BLACKLIST.remove(key(n));
     }
 
+    /** 手动测速时清空：用户就是想知道"现在到底哪些能用"，拿旧黑名单挡住没有意义。 */
+    static void resetBlacklist() {
+        BLACKLIST.clear();
+    }
+
     /**
      * 经节点请求 http://host/path，返回从建连到收到响应状态行的毫秒数，失败返回 -1。
      */

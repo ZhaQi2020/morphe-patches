@@ -190,7 +190,9 @@ public class LocalProxyNodePreference extends Preference {
         if (!n.server.isEmpty()) sb.append("  ").append(n.server).append(':').append(n.port);
         if (n.latency > 0) {
             sb.append("  ").append(n.latency).append("ms");
-            if (!n.passed) sb.append(" · 未通过");
+            if (!n.passed) sb.append(" · 隧道未通过");
+        } else if (n.latency < 0) {
+            sb.append("  TCP 不通");
         } else {
             sb.append("  未测");
         }
