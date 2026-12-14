@@ -1,4 +1,4 @@
-package app.morphe.extension.music.patches.localproxy;
+package app.morphe.extension.shared.localproxy;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -12,8 +12,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 
-import app.morphe.extension.music.settings.LocalProxySettings;
-import app.morphe.extension.shared.settings.SharedYouTubeSettings;
+import app.morphe.extension.shared.localproxy.LocalProxySettings;
 
 /**
  * 进程内本地代理：
@@ -36,7 +35,7 @@ public final class ProxyHost {
     public static void start() {
         if (started) return;
         started = true;
-        fixHttpsToggle();
+        runHttpsFixer();
         ProxyLog.i("start() 注入生效，准备监听 127.0.0.1:" + port());
         Thread t = new Thread(new Runnable() {
             public void run() {
@@ -163,14 +162,20 @@ public final class ProxyHost {
      * Network proxy 的「使用 HTTPS」不是"目标站是 HTTPS"，而是让 Cronet 用 TLS 去连代理本身。
      * 我们的监听是明文 HTTP，TLS 打到 7890 只会得到一串二进制垃圾，所以这里直接纠正掉。
      */
-    private static void fixHttpsToggle() {
+    /** 「使用 HTTPS」开关属于各 App 自己的设置类，由 app 侧入口注册进来。 */
+    private static volatile Runnable httpsFixer;
+
+    public static void setHttpsFixer(Runnable fixer) {
+        httpsFixer = fixer;
+    }
+
+    private static void runHttpsFixer() {
+        Runnable fixer = httpsFixer;
+        if (fixer == null) return;
         try {
-            if (SharedYouTubeSettings.PROXY_HTTPS.get()) {
-                SharedYouTubeSettings.PROXY_HTTPS.save(false);
-                ProxyLog.i("已关闭「代理使用 HTTPS」（内置代理是明文 HTTP）。若本次仍连不上，重启一次 App 生效。");
-            }
+            fixer.run();
         } catch (Throwable t) {
-            ProxyLog.w("读取代理 HTTPS 开关失败: " + t);
+            ProxyLog.w("纠正代理 HTTPS 开关失败: " + t);
         }
     }
 

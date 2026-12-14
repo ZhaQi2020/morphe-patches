@@ -1,4 +1,4 @@
-package app.morphe.extension.music.settings;
+package app.morphe.extension.shared.localproxy;
 
 import static app.morphe.extension.shared.settings.Setting.parent;
 

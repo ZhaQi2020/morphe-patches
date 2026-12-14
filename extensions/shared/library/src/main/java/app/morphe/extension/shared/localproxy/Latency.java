@@ -1,4 +1,4 @@
-package app.morphe.extension.music.patches.localproxy;
+package app.morphe.extension.shared.localproxy;
 
 import java.net.InetSocketAddress;
 import java.net.Socket;

@@ -1,4 +1,4 @@
-package app.morphe.extension.music.patches.localproxy;
+package app.morphe.extension.shared.localproxy;
 
 import android.app.Activity;
 import android.content.Context;
@@ -6,7 +6,7 @@ import android.content.SharedPreferences;
 import android.text.InputType;
 import android.widget.EditText;
 
-import app.morphe.extension.music.settings.LocalProxySettings;
+import app.morphe.extension.shared.localproxy.LocalProxySettings;
 import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.ui.CustomDialog;
 

@@ -1,4 +1,4 @@
-package app.morphe.extension.music.patches.localproxy;
+package app.morphe.extension.shared.localproxy;
 
 /**
  * 内置代理的配置。改完这里重新构建补丁包即可，无需重新设计补丁。

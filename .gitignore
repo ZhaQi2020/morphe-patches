@@ -39,3 +39,4 @@ google-services.json
 
 # NPM modules
 node_modules/
+dist/

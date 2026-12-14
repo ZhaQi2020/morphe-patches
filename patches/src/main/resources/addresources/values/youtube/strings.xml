@@ -2405,4 +2405,16 @@ Tap here to open OpenRouter.ai"</string>
     <string name="morphe_tablet">Tablet</string>
     <!-- 'Watch later' should be translated using the same localized wording YouTube displays for the playlist. -->
     <string name="morphe_watch_later">Watch later</string>
+
+    <!-- Local proxy host (built-in VLESS client) -->
+    <string name="morphe_local_proxy_screen_title">Built-in proxy</string>
+    <string name="morphe_local_proxy_screen_summary">Runs a VLESS (WS/TLS) client inside the app and keeps it on the fastest node</string>
+    <string name="morphe_local_proxy_enabled_title">Enable built-in proxy</string>
+    <string name="morphe_local_proxy_enabled_summary">Listens on 127.0.0.1. Point the Network proxy patch at the same host and port</string>
+    <string name="morphe_local_proxy_sub_url_title">Subscription URL</string>
+    <string name="morphe_local_proxy_sub_url_summary">base64 or plain-text VLESS subscription. Leave empty to use the URL baked into the patch</string>
+    <string name="morphe_local_proxy_port_title">Local port</string>
+    <string name="morphe_local_proxy_port_summary">Must match the port set in Network proxy. A change takes effect after restarting the app</string>
+    <string name="morphe_local_proxy_status_title">Status</string>
+    <string name="morphe_local_proxy_status_summary">Current node. Tap to fetch the subscription and re-measure</string>
 </resources>

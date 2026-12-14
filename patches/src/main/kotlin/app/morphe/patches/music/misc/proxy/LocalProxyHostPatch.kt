@@ -21,10 +21,10 @@ import app.morphe.patches.music.shared.Constants.COMPATIBILITY_YOUTUBE_MUSIC
 import app.morphe.patches.music.shared.MusicActivityOnCreateFingerprint
 
 private const val PROXY_HOST_CLASS =
-    "Lapp/morphe/extension/music/patches/localproxy/ProxyHost;"
+    "Lapp/morphe/extension/music/patches/localproxy/MusicProxyBridge;"
 
 private const val PROMPT_CLASS =
-    "Lapp/morphe/extension/music/patches/localproxy/ProxySetupPrompt;"
+    "Lapp/morphe/extension/shared/localproxy/ProxySetupPrompt;"
 
 val localProxyHostPatch = patch(
     name = "Local proxy host",
@@ -62,7 +62,7 @@ val localProxyHostPatch = patch(
                     NonInteractivePreference(
                         key = "morphe_local_proxy_status",
                         selectable = true,
-                        tag = "app.morphe.extension.music.settings.LocalProxyStatusPreference"
+                        tag = "app.morphe.extension.shared.localproxy.LocalProxyStatusPreference"
                     )
                 )
             )

@@ -1,4 +1,4 @@
-package app.morphe.extension.music.settings;
+package app.morphe.extension.shared.localproxy;
 
 import android.content.Context;
 import android.preference.Preference;
@@ -7,7 +7,7 @@ import android.util.AttributeSet;
 
 import java.util.Objects;
 
-import app.morphe.extension.music.patches.localproxy.ProxyHost;
+import app.morphe.extension.shared.localproxy.ProxyHost;
 
 /**
  * 只读的状态行，点一下会让内置代理立刻重新拉订阅、测速、切节点。

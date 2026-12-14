@@ -1,4 +1,4 @@
-package app.morphe.extension.music.patches.localproxy;
+package app.morphe.extension.shared.localproxy;
 
 import android.content.Context;
 import android.content.SharedPreferences;

@@ -103,15 +103,19 @@ def sign_bundle(path):
         names = set(archive.namelist())
         if "classes.dex" not in names:
             raise SystemExit("产物缺少 classes.dex；buildAndroid 必须是最后一个 Gradle 任务")
-        if "extensions/music.mpe" not in names:
-            raise SystemExit("产物缺少 extensions/music.mpe")
+        for module in ("music", "youtube", "shared"):
+            if f"extensions/{module}.mpe" not in names:
+                raise SystemExit(f"产物缺少 extensions/{module}.mpe")
         if b"Local proxy host" not in archive.read("classes.dex"):
             raise SystemExit("classes.dex 中没有 Local proxy host 补丁")
-        if b"ProxySetupPrompt" not in archive.read("extensions/music.mpe"):
-            raise SystemExit("music.mpe 中没有首启订阅弹窗实现")
+        # 代理实现在 shared.mpe 里，YouTube 与 YouTube Music 共用同一份
+        if b"ProxySetupPrompt" not in archive.read("extensions/shared.mpe"):
+            raise SystemExit("shared.mpe 中没有首启订阅弹窗实现")
+        if b"YouTubeProxyBridge" not in archive.read("extensions/youtube.mpe"):
+            raise SystemExit("youtube.mpe 中没有 YouTube 侧代理入口")
         if archive.testzip() is not None:
             raise SystemExit("签名后的 ZIP 完整性校验失败")
-    print("产物自检通过：classes.dex、Local proxy host、ProxySetupPrompt、music.mpe 均存在")
+    print("产物自检通过：classes.dex、Local proxy host、shared.mpe 代理实现、youtube.mpe 入口均存在")
     return public_key
 
 
@@ -161,9 +165,9 @@ def main():
         "",
         sync_line,
         f"* 基于上游版本 `{upstream_version}`",
-        "* 内置补丁：`Local proxy host`（进程内 VLESS 客户端 + 本地 HTTP 代理）",
+        "* 内置补丁：`Local proxy host`（进程内 VLESS 客户端 + 本地 HTTP 代理，YouTube 与 YouTube Music 均可用）",
         "",
-        "首次打开 YouTube Music 会弹框要求填写订阅链接，不再内置任何地址。",
+        "首次打开 YouTube 或 YouTube Music 会弹框要求填写订阅链接，不再内置任何地址。",
     ])
 
     bundle = {

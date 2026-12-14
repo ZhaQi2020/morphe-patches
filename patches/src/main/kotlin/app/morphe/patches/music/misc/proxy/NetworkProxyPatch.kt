@@ -20,10 +20,10 @@ import app.morphe.patches.shared.misc.proxy.EXTENSION_CLASS
 import app.morphe.patches.shared.misc.proxy.baseNetworkProxyPatch
 
 private const val LOCAL_PROXY_HOST_CLASS =
-    "Lapp/morphe/extension/music/patches/localproxy/ProxyHost;"
+    "Lapp/morphe/extension/music/patches/localproxy/MusicProxyBridge;"
 
 private const val PROMPT_CLASS =
-    "Lapp/morphe/extension/music/patches/localproxy/ProxySetupPrompt;"
+    "Lapp/morphe/extension/shared/localproxy/ProxySetupPrompt;"
 
 val networkProxyPatch = baseNetworkProxyPatch(
     preferenceScreen = PreferenceScreen.MISC,
