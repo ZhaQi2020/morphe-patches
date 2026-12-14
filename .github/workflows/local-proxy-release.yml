@@ -78,18 +78,20 @@ jobs:
           echo "final=$FINAL" >> "$GITHUB_OUTPUT"
           echo "上游版本 $BASE -> 发布版本 $FINAL"
 
-      - name: Build bundle
+      # generatePatchesList 会重新打 JVM jar，并把 buildAndroid 写进去的 classes.dex 覆盖掉。
+      # 因此必须先生成清单，最后再做 Android 打包，顺序不能反。
+      - name: Build patch list
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./gradlew :patches:generatePatchesList --no-daemon
+
+      - name: Build Android bundle last
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ./gradlew :patches:buildAndroid \
             -PpatchesName="LP Patches" \
             --no-daemon
-
-      - name: Build patch list
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./gradlew :patches:generatePatchesList --no-daemon
 
       - name: Package manifests
         env:

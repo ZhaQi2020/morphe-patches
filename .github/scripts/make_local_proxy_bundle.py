@@ -20,6 +20,7 @@ import json
 import os
 import shutil
 import struct
+import zipfile
 from datetime import datetime, timezone
 
 from cryptography.hazmat.primitives import serialization
@@ -95,6 +96,22 @@ def sign_bundle(path):
     if base64.b64decode(parts[1]) != public_raw:
         raise SystemExit("签名中的公钥不匹配")
     print(f"签名完成并验证通过，公钥指纹 {hashlib.sha256(public_raw).hexdigest()[:16]}")
+
+    # CI 顺序错了时，generatePatchesList 会把 classes.dex 从 mpp 里覆盖掉；
+    # 这种包 ZIP/签名都正常，却在 Manager 里显示 0 个补丁。发布前直接拦住。
+    with zipfile.ZipFile(path) as archive:
+        names = set(archive.namelist())
+        if "classes.dex" not in names:
+            raise SystemExit("产物缺少 classes.dex；buildAndroid 必须是最后一个 Gradle 任务")
+        if "extensions/music.mpe" not in names:
+            raise SystemExit("产物缺少 extensions/music.mpe")
+        if b"Local proxy host" not in archive.read("classes.dex"):
+            raise SystemExit("classes.dex 中没有 Local proxy host 补丁")
+        if b"ProxySetupPrompt" not in archive.read("extensions/music.mpe"):
+            raise SystemExit("music.mpe 中没有首启订阅弹窗实现")
+        if archive.testzip() is not None:
+            raise SystemExit("签名后的 ZIP 完整性校验失败")
+    print("产物自检通过：classes.dex、Local proxy host、ProxySetupPrompt、music.mpe 均存在")
     return public_key
 
 
