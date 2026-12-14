@@ -1458,7 +1458,7 @@ Second \"item\" text"</string>
   <string name="morphe_local_proxy_screen_title">内置代理</string>
   <string name="morphe_local_proxy_enabled_summary">在 App 内运行 VLESS(WS/TLS) 客户端并监听 127.0.0.1。Network proxy 要填同一个端口</string>
   <string name="morphe_local_proxy_sub_url_summary">base64 或明文 VLESS 订阅。留空则使用补丁内置的地址</string>
-  <string name="morphe_local_proxy_port_summary">必须与 Network proxy 中填写的端口一致，改动后需重启 App</string>
+  <string name="morphe_local_proxy_port_summary">必须与 Network proxy 中填写的端口一致，改动后需重启 App。别用 7890、1080 这类常被其它代理占用的端口</string>
   <string name="morphe_local_proxy_status_summary">当前节点。点按可立即拉取订阅并重新测速</string>
   <string name="morphe_local_proxy_screen_summary">在 App 内运行 VLESS(WS/TLS) 客户端，并自动停在延迟最低的节点上</string>
   <string name="morphe_local_proxy_enabled_title">启用内置代理</string>

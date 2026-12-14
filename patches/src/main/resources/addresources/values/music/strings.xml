@@ -1542,7 +1542,7 @@ Storage
     <string name="morphe_local_proxy_sub_url_title">Subscription URL</string>
     <string name="morphe_local_proxy_sub_url_summary">base64 or plain-text VLESS subscription. Leave empty to use the URL baked into the patch</string>
     <string name="morphe_local_proxy_port_title">Local port</string>
-    <string name="morphe_local_proxy_port_summary">Must match the port set in Network proxy. A change takes effect after restarting the app</string>
+    <string name="morphe_local_proxy_port_summary">Must match the port set in Network proxy, and take effect after restarting the app. Avoid common ports such as 7890 or 1080 that other proxy apps usually occupy</string>
     <string name="morphe_local_proxy_status_title">Status</string>
     <string name="morphe_local_proxy_status_summary">Current node. Tap to fetch the subscription and re-measure</string>
 </resources>

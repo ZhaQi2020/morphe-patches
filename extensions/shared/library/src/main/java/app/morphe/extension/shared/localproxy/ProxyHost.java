@@ -1,18 +1,20 @@
 package app.morphe.extension.shared.localproxy;
 
+import android.app.Application;
+import android.content.Context;
+import android.os.Build;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URL;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
-
-import app.morphe.extension.shared.localproxy.LocalProxySettings;
 
 /**
  * 进程内本地代理：
@@ -22,40 +24,67 @@ import app.morphe.extension.shared.localproxy.LocalProxySettings;
  *
  * 关键点：监听永远早于任何网络操作。旧版本是先拉订阅、再对 17 个节点做 TCP+TLS 探测，
  * 最坏要一分多钟才 bind，这段窗口里 Cronet 连上去就是 ERR_PROXY_CONNECTION_FAILED。
+ *
+ * YouTube 是典型的「一个 App 好几个进程」：主进程之外还有 :push、:background 之类，
+ * 每个进程都会执行 Application 初始化、都跑到这里。谁先抢到端口谁 listening，主进程
+ * 抢不到就会一直显示「还未监听端口」，设置页怎么点都没反应 —— 所以这里只让主进程干活，
+ * 并且把绑定失败做成可重试、可自愈。
  */
 public final class ProxyHost {
     private static final String TAG = "MPProxy";
 
     private static volatile VlessServer server;
     private static volatile Node current;
-    private static volatile boolean started;
     private static volatile boolean refreshRequested;
     private static volatile int boundPort = -1;
+    private static volatile Thread worker;
+    private static volatile String bindError = "";
 
     public static void start() {
-        if (started) return;
-        started = true;
-        runHttpsFixer();
-        ProxyLog.i("start() 注入生效，准备监听 127.0.0.1:" + port());
-        Thread t = new Thread(new Runnable() {
-            public void run() {
-                loop();
-            }
-        }, "mp-proxy-host");
-        t.setDaemon(true);
-        t.start();
+        Thread alive = worker;
+        if (alive != null && alive.isAlive()) return;
+
+        synchronized (ProxyHost.class) {
+            alive = worker;
+            if (alive != null && alive.isAlive()) return;
+
+            runHttpsFixer();
+            ProxyLog.i("start() 注入生效，进程 " + processNameOrUnknown() + "，准备监听 127.0.0.1:" + port());
+            Thread t = new Thread(new Runnable() {
+                public void run() {
+                    loop();
+                }
+            }, "mp-proxy-host");
+            t.setDaemon(true);
+            worker = t;
+            t.start();
+        }
     }
 
     /** 设置页点状态行时调用：下一次循环立刻重新拉订阅并选节点。 */
     public static void refreshNow() {
         refreshRequested = true;
-        if (!started) start();
+        // 线程已经退出（异常、或上一次绑定彻底失败）时把它拉起来，不能让状态页点了没反应。
+        start();
     }
 
     /** 给设置页显示的一行状态。 */
     public static String status() {
+        if (!isMainProcess()) {
+            return "由主进程负责监听（当前进程 " + processNameOrUnknown() + " 不重复监听）";
+        }
         if (!enabled()) return "内置代理已关闭";
-        if (boundPort <= 0) return "还未监听端口";
+
+        if (boundPort <= 0) {
+            String error = bindError;
+            if (!error.isEmpty()) {
+                return "端口 " + port() + " 监听失败：" + error + "（点此重试）";
+            }
+            Thread alive = worker;
+            if (alive == null || !alive.isAlive()) return "代理线程未运行（点此启动）";
+            return "还未监听端口（点此重试）";
+        }
+
         Node n = current;
         if (n == null) return "监听 127.0.0.1:" + boundPort + "，正在拉节点…（点此重试）";
         return "127.0.0.1:" + boundPort + " · " + n.server + ":" + n.port
@@ -92,17 +121,51 @@ public final class ProxyHost {
     private static void loop() {
         sleep(500L); // 让 App 自身初始化先完成
 
-        if (!enabled()) {
-            ProxyLog.i("内置代理已在设置里关闭，不监听端口");
+        if (!isMainProcess()) {
+            ProxyLog.i("当前是子进程 " + processNameOrUnknown() + "，代理只在主进程运行");
             return;
         }
 
-        VlessServer s = bind();
-        if (s == null) return;   // 端口已被占用：多半是另一个进程已在跑，不重复起
-        server = s;
+        while (true) {
+            try {
+                if (!enabled()) {
+                    ProxyLog.i("内置代理已在设置里关闭，等待重新开启");
+                    idleSleep(15000L);
+                    continue;
+                }
 
-        // ---- 阶段 1：缓存节点，立刻可用 ----
-        List<Node> cached = NodeStore.load();
+                VlessServer s = server;
+                if (s == null) {
+                    if (boundPort > 0) boundPort = -1;
+                    s = bindWithRetry(3);
+                    if (s == null) {
+                        ProxyLog.w("端口 " + port() + " 连续 3 次绑定失败"
+                                + (bindError.isEmpty() ? "" : "：" + bindError) + "，30s 后重试");
+                        idleSleep(30000L);
+                        continue;
+                    }
+                    server = s;
+                }
+
+                pump(s);
+            } catch (Throwable t) {
+                // 任何异常都不能让线程静默死掉，否则用户只能反复杀进程重开
+                ProxyLog.w("代理运行异常，5s 后重启: " + t);
+                closeServer();
+                sleep(5000L);
+            }
+        }
+    }
+
+    /** 缓存节点 -> 立即接管 -> 刷新循环。异常交给外层 loop() 重启。 */
+    private static void pump(VlessServer s) {
+        List<Node> cached = Collections.emptyList();
+        try {
+            cached = NodeStore.load();
+        } catch (Throwable t) {
+            ProxyLog.w("读取节点缓存失败: " + t);
+        }
+
         if (!cached.isEmpty()) {
             Node b = NodeStore.lastBest(cached);
             if (b == null || b.server.isEmpty()) b = fastest(cached);
@@ -113,7 +176,6 @@ public final class ProxyHost {
             }
         }
 
-        // ---- 阶段 2：刷新循环 ----
         long lastRefresh = 0L;
         int failStreak = 0;
         while (true) {
@@ -179,17 +241,34 @@ public final class ProxyHost {
         }
     }
 
-    private static VlessServer bind() {
+    private static VlessServer bindWithRetry(int attempts) {
         int p = port();
-        try {
-            VlessServer s = new VlessServer(null, p);
-            s.start();
-            boundPort = p;
-            ProxyLog.i("监听就绪 127.0.0.1:" + p);
-            return s;
-        } catch (Throwable e) {
-            ProxyLog.w("端口 " + p + " 绑定失败: " + e);
-            return null;
+        for (int i = 0; i < attempts; i++) {
+            try {
+                VlessServer s = new VlessServer(null, p);
+                s.start();
+                boundPort = p;
+                bindError = "";
+                ProxyLog.i("监听就绪 127.0.0.1:" + p);
+                return s;
+            } catch (Throwable e) {
+                bindError = e.getMessage() != null ? e.getMessage() : String.valueOf(e);
+                ProxyLog.w("端口 " + p + " 绑定失败（第 " + (i + 1) + " 次）: " + e);
+                if (i + 1 < attempts) sleep(2000L);
+            }
+        }
+        return null;
+    }
+
+    private static void closeServer() {
+        VlessServer s = server;
+        server = null;
+        boundPort = -1;
+        if (s != null) {
+            try {
+                s.stop();
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -332,6 +411,53 @@ public final class ProxyHost {
 
     private static String hostOf(Node n) {
         return n.server + ":" + n.port;
+    }
+
+    // ---- 进程判定 ----
+    // YouTube 会起 :push / :background 等多个进程，每个进程都会跑 Application 初始化。
+    // 只有主进程（进程名 == 包名）监听端口，否则主进程抢不到端口，设置页永远显示未监听。
+
+    private static boolean isMainProcess() {
+        try {
+            Context c = app.morphe.extension.shared.Utils.getContext();
+            if (c == null) return true; // 拿不到就按主进程处理，别把人挡死
+            String pkg = c.getPackageName();
+            String proc = processName(c);
+            if (proc == null || proc.isEmpty()) return true;
+            return pkg.equals(proc);
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    private static String processNameOrUnknown() {
+        try {
+            return processName(app.morphe.extension.shared.Utils.getContext());
+        } catch (Throwable t) {
+            return "?";
+        }
+    }
+
+    private static String processName(Context c) {
+        if (c == null) return null;
+        try {
+            if (Build.VERSION.SDK_INT >= 28) {
+                Context app = c.getApplicationContext();
+                if (app instanceof Application) {
+                    return ((Application) app).getProcessName();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Class<?> activityThread = Class.forName("android.app.ActivityThread");
+            Method m = activityThread.getDeclaredMethod("currentProcessName");
+            m.setAccessible(true);
+            Object v = m.invoke(null);
+            return v instanceof String ? (String) v : null;
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private static void sleep(long ms) {

@@ -2727,7 +2727,7 @@ AVC (H.264)
   <string name="morphe_local_proxy_sub_url_title">订阅地址</string>
   <string name="morphe_local_proxy_sub_url_summary">base64 或明文 VLESS 订阅。留空则使用补丁内置的地址</string>
   <string name="morphe_local_proxy_port_title">本地端口</string>
-  <string name="morphe_local_proxy_port_summary">必须与 Network proxy 中填写的端口一致，改动后需重启 App</string>
+  <string name="morphe_local_proxy_port_summary">必须与 Network proxy 中填写的端口一致，改动后需重启 App。别用 7890、1080 这类常被其它代理占用的端口</string>
   <string name="morphe_local_proxy_status_title">当前状态</string>
   <string name="morphe_local_proxy_status_summary">当前节点。点按可立即拉取订阅并重新测速</string>
 </resources>
