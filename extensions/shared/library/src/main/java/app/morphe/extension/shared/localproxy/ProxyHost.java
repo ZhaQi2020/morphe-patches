@@ -69,6 +69,20 @@ public final class ProxyHost {
 
             runHttpsFixer();
             ProxyLog.i("start() 注入生效，进程 " + processNameOrUnknown() + "，准备监听 127.0.0.1:" + port());
+
+            // 同步占端口，只占端口不做别的事（bind 一条 loopback 是微秒级）。
+            // Cronet 引擎在注入点之后紧接着注册代理，并立刻发出首屏请求；以前把 bind 丢进
+            // 后台线程、还先睡 500ms，那 0.5~1 秒空窗里的请求全部 ERR_PROXY_CONNECTION_FAILED，
+            // YouTube 首屏一次失败就停在骨架上不重试，看起来像"代理通了但什么都加载不出来"。
+            if (enabled() && isMainProcess()) {
+                VlessServer s = bindWithRetry(1);
+                if (s != null) {
+                    server = s;
+                } else {
+                    ProxyLog.w("同步绑定失败，交给后台线程继续重试");
+                }
+            }
+
             Thread t = new Thread(new Runnable() {
                 public void run() {
                     loop();
@@ -219,17 +233,17 @@ public final class ProxyHost {
     // ---------------------------------------------------------------- 主循环
 
     private static void loop() {
-        sleep(500L); // 让 App 自身初始化先完成
-
         if (!isMainProcess()) {
             ProxyLog.i("当前是子进程 " + processNameOrUnknown() + "，代理只在主进程运行");
             return;
         }
 
+        boolean restored = false;
         while (true) {
             try {
                 if (!enabled()) {
                     ProxyLog.i("内置代理已在设置里关闭，等待重新开启");
+                    restored = false;
                     idleSleep(15000L);
                     continue;
                 }
@@ -246,6 +260,11 @@ public final class ProxyHost {
                     }
                     server = s;
                     restoreNode(s);
+                    restored = true;
+                } else if (!restored) {
+                    // start() 已经把端口占好了，这里只补一次节点恢复
+                    restoreNode(s);
+                    restored = true;
                 }
 
                 monitor(s);
@@ -524,7 +543,7 @@ public final class ProxyHost {
             } catch (Throwable e) {
                 bindError = e.getMessage() != null ? e.getMessage() : String.valueOf(e);
                 ProxyLog.w("端口 " + p + " 绑定失败（第 " + (i + 1) + " 次）: " + e);
-                if (i + 1 < attempts) sleep(2000L);
+                if (i + 1 < attempts) sleep(800L);
             }
         }
         return null;
