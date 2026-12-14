@@ -1,0 +1,130 @@
+# 每天把上游 MorpheApp/morphe-patches 的更新合进来，构建带「内置代理」的补丁包，
+# 发布到一个固定的 Release，并把 patches-bundle.json 写回仓库根目录。
+#
+# 之后在 Morphe Manager → 来源 → + 里填：
+#   github.com/ZhaQi2020/morphe-patches
+# Manager 会读 main 分支的 patches-bundle.json，自动发现新版本。
+#
+# 用法与排障见仓库根目录的 RELEASE-SOURCE.md。
+
+name: Build local proxy patches
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 每天 19:10 UTC = 北京时间 03:10，避开整点高峰。
+    - cron: '10 19 * * *'
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: local-proxy-release
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Sync upstream and build
+    runs-on: ubuntu-latest
+    # 自己提交清单时会 push 一次，别让它再触发一轮构建。
+    if: github.actor != 'github-actions[bot]'
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Cache Gradle
+        uses: burrunan/gradle-cache-action@v3
+
+      # ---- 合并上游 ----
+      # 我们的改动几乎全是新增文件，只有 NetworkProxyPatch.kt 有几行插入，
+      # 正常情况能自动合并。真冲突就放弃合并、按现有代码构建并在日志里报警，
+      # 免得上游一次重构就把自动更新彻底卡死。
+      - name: Merge upstream
+        id: upstream
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/MorpheApp/morphe-patches.git
+          git fetch --no-tags upstream main
+          UPSTREAM_SHA=$(git rev-parse --short upstream/main)
+          echo "sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+          if git merge --no-edit upstream/main; then
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+            echo "已合并上游 main @ $UPSTREAM_SHA"
+          else
+            git merge --abort || true
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::上游 main @ $UPSTREAM_SHA 与本分支冲突，本次按现有代码构建，请手动处理合并"
+          fi
+
+      - name: Read version
+        id: version
+        run: |
+          BASE=$(grep -E '^version\s*=' gradle.properties | head -1 | cut -d= -f2 | tr -d ' \r')
+          # 上游版本号做前缀 + 构建序号：每次都是递增的合法 semver，Manager 才会认为有新版本。
+          FINAL="${BASE%.*}.${{ github.run_number }}"
+          echo "base=$BASE"   >> "$GITHUB_OUTPUT"
+          echo "final=$FINAL" >> "$GITHUB_OUTPUT"
+          echo "上游版本 $BASE -> 发布版本 $FINAL"
+
+      - name: Build bundle
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ./gradlew :patches:buildAndroid \
+            -PpatchesName="LP Patches" \
+            --no-daemon
+
+      - name: Build patch list
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./gradlew :patches:generatePatchesList --no-daemon
+
+      - name: Package manifests
+        env:
+          VERSION: ${{ steps.version.outputs.final }}
+          UPSTREAM: ${{ steps.upstream.outputs.sha }}
+          MERGED: ${{ steps.upstream.outputs.merged }}
+        run: python3 .github/scripts/make_local_proxy_bundle.py
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.final }}
+        run: |
+          set -e
+          TAG=lp-latest
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # 版本号每次都变，先清掉旧附件，免得一堆过期 mpp 堆在同一个 release 里。
+            for asset in $(gh release view "$TAG" --json assets -q '.assets[].name'); do
+              gh release delete-asset "$TAG" "$asset" -y || true
+            done
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --title "LP Patches $VERSION" \
+              --notes "自动构建：上游 @ ${{ steps.upstream.outputs.sha }}，内置代理补丁。"
+          else
+            gh release create "$TAG" dist/* --title "LP Patches $VERSION" \
+              --notes "自动构建：上游 @ ${{ steps.upstream.outputs.sha }}，内置代理补丁。"
+          fi
+
+      # 清单提交回 main，Manager 直接从 raw 链接读。
+      - name: Commit manifests
+        run: |
+          git add patches-bundle.json patches-list.json
+          if git diff --cached --quiet && [ -z "$(git log origin/main..HEAD --oneline)" ]; then
+            echo "没有需要提交的变更"
+            exit 0
+          fi
+          git commit -m "chore: LP Patches ${{ steps.version.outputs.final }} [skip ci]" || true
+          git push origin HEAD:main
