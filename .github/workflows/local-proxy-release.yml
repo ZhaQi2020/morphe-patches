@@ -114,25 +114,42 @@ jobs:
             git push origin "HEAD:refs/tags/$TAG"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            # 版本号每次都变，先清掉旧附件，免得一堆过期 mpp 堆在同一个 release 里。
+            # 附件删完就上传，中间别插别的操作，不然 Manager 会撞上一个空 Release。
             for asset in $(gh release view "$TAG" --json assets -q '.assets[].name'); do
               gh release delete-asset "$TAG" "$asset" -y || true
             done
             gh release upload "$TAG" dist/* --clobber
+            # 标题/说明放最后改，纯锦上添花，失败了不影响这一版的产物。
             gh release edit "$TAG" --title "LP Patches $VERSION" \
-              --notes "自动构建：上游 @ ${{ steps.upstream.outputs.sha }}，内置代理补丁。"
+              --notes "自动构建：上游 @ ${{ steps.upstream.outputs.sha }}，内置代理补丁。" || true
           else
             gh release create "$TAG" dist/* --title "LP Patches $VERSION" \
               --notes "自动构建：上游 @ ${{ steps.upstream.outputs.sha }}，内置代理补丁。"
           fi
 
       # 清单提交回 main，Manager 直接从 raw 链接读。
+      # 真正关键的是 Release 附件，这一步抢不到锁也无所谓——清单只影响版本号展示，
+      # 不能让它把整轮构建判成失败。
       - name: Commit manifests
+        continue-on-error: true
         run: |
           git add patches-bundle.json patches-list.json
-          if git diff --cached --quiet && [ -z "$(git log origin/main..HEAD --oneline)" ]; then
-            echo "没有需要提交的变更"
+          if git diff --cached --quiet; then
+            echo "清单没有变化"
             exit 0
           fi
-          git commit -m "chore: LP Patches ${{ steps.version.outputs.final }} [skip ci]" || true
-          git push origin HEAD:main
+          git commit -m "chore: LP Patches ${{ steps.version.outputs.final }} [skip ci]"
+          # 并发构建时 main 可能已经被别人推进去了，拉一下再推；冲突就放弃这次清单提交。
+          for attempt in 1 2 3; do
+            git fetch origin main
+            if ! git rebase origin/main; then
+              git rebase --abort || true
+              echo "::warning::清单提交与远端冲突，本次跳过，下一轮会自动补上"
+              exit 0
+            fi
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::warning::清单推送重试多次仍未成功，下一轮构建会重试"
