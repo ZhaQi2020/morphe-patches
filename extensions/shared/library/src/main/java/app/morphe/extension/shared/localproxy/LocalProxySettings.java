@@ -24,6 +24,14 @@ public final class LocalProxySettings {
     public static final IntegerSetting PORT =
             new IntegerSetting("morphe_local_proxy_port", 7890, true, parent(ENABLED));
 
+    /** 打开后恢复旧行为：定时拉订阅并重选最快节点。默认关闭，避免出口 IP 频繁变化。 */
+    public static final BooleanSetting AUTO_RESELECT =
+            new BooleanSetting("morphe_local_proxy_auto_reselect", Boolean.FALSE, true, parent(ENABLED));
+
+    /** 锁定节点的身份 `server:port:uuid`。空表示尚未锁定，由测速结果决定。 */
+    public static final StringSetting LOCKED_NODE =
+            new StringSetting("morphe_local_proxy_locked_node", "", true, parent(ENABLED));
+
     private LocalProxySettings() {
     }
 }

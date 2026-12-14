@@ -39,7 +39,8 @@ public final class NodeStore {
                         .append(b64(n.path)).append('|')
                         .append(b64(n.host)).append('|')
                         .append(b64(n.sni)).append('|')
-                        .append(n.latency);
+                        .append(n.latency).append('|')
+                        .append(n.passed ? '1' : '0');
             }
             SharedPreferences.Editor e = prefs().edit();
             e.putString(KEY_NODES, sb.toString());
@@ -57,7 +58,7 @@ public final class NodeStore {
             if (raw == null || raw.isEmpty()) return out;
             for (String line : raw.split("\n")) {
                 String[] f = line.split("\\|", -1);
-                if (f.length != 9) continue;
+                if (f.length != 9 && f.length != 10) continue;
                 Node n = new Node();
                 n.name = unb64(f[0]);
                 n.server = f[1];
@@ -68,6 +69,8 @@ public final class NodeStore {
                 n.host = unb64(f[6]);
                 n.sni = unb64(f[7]);
                 n.latency = parseInt(f[8], -1);
+                // 旧版本只有 9 个字段，那时能留下来的节点都是探测通过的，按延迟判断即可
+                n.passed = f.length >= 10 ? "1".equals(f[9]) : n.latency > 0;
                 if (!n.server.isEmpty() && !n.uuid.isEmpty()) out.add(n);
             }
         } catch (Throwable t) {
