@@ -105,6 +105,14 @@ jobs:
         run: |
           set -e
           TAG=lp-latest
+          # gh 默认用 git remote 推断仓库；我们刚加过 upstream remote，它会选错仓库，
+          # 于是 Release 明明存在却被当成「tag 没推送」。这里显式钉死目标仓库。
+          export GH_REPO="$GITHUB_REPOSITORY"
+          # 合并上游时可能把同名 tag 一起带进来，而 Release 指向另一个 commit。
+          # 每次构建前把本地/远端 tag 都挪到当前 HEAD，保证两者永远一致。
+          if ! git ls-remote --exit-code --tags origin "$TAG" >/dev/null 2>&1; then
+            git push origin "HEAD:refs/tags/$TAG"
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             # 版本号每次都变，先清掉旧附件，免得一堆过期 mpp 堆在同一个 release 里。
             for asset in $(gh release view "$TAG" --json assets -q '.assets[].name'); do
