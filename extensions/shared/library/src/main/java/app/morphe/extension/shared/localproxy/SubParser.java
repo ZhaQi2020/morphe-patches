@@ -50,21 +50,31 @@ public class SubParser {
         return result;
     }
 
+    /**
+     * 订阅体可能是 vless:// 明文，也可能是整段 base64。
+     *
+     * 坑：Android 的 Base64 遇到字母表外的字符是**静默丢弃**而不是抛异常。机场输出的
+     * 是标准 base64（含 '/'），若先按 URL_SAFE 解，'/' 被吃掉，字节流从第一个 '/' 起
+     * 整体错位——19 个节点只能解出 7 个，剩下的 IP 和中文节点名全是乱码。
+     * 所以必须先按标准字母表解，并且校验结果里真的有 "://" 才认。
+     */
     static String decodeBase64(String s) {
         String clean = s.replaceAll("\\s", "");
-        byte[] raw = null;
-        try {
-            raw = Base64.decode(clean, Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
-        } catch (Exception ignored) {
-        }
-        if (raw == null) {
+        if (clean.isEmpty()) return "";
+        int pad = (4 - clean.length() % 4) % 4;
+        StringBuilder sb = new StringBuilder(clean);
+        for (int i = 0; i < pad; i++) sb.append('=');
+        String padded = sb.toString();
+
+        int[] flags = {Base64.NO_WRAP, Base64.NO_WRAP | Base64.URL_SAFE};
+        for (int f : flags) {
             try {
-                raw = Base64.decode(clean, Base64.DEFAULT);
-            } catch (Exception ignored) {
+                String out = new String(Base64.decode(padded, f), "UTF-8");
+                if (out.contains("://")) return out;
+            } catch (Throwable ignored) {
             }
         }
-        if (raw == null) return "";
-        return new String(raw);
+        return "";
     }
 
     private static String dec(String v) {
@@ -122,7 +132,8 @@ public class SubParser {
             n.uuid = uuid;
             n.server = server;
             n.port = port;
-            n.name = frag == null || frag.isEmpty() ? server : dec(frag);
+            n.name = frag == null || frag.isEmpty() ? server : tidy(dec(frag));
+            if (n.name.isEmpty()) n.name = server;
 
             String net = "tcp", sec = "none", path = "/", host = "", sni = "";
             if (query != null) {
@@ -149,6 +160,19 @@ public class SubParser {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** 去掉 U+200B..U+200F、U+2060、U+FEFF、U+00AD 这类不可见字符，机场常拿它们给节点名"打码"。 */
+    static String tidy(String v) {
+        if (v == null) return "";
+        StringBuilder b = new StringBuilder(v.length());
+        for (int i = 0; i < v.length(); i++) {
+            char c = v.charAt(i);
+            if (c == '\u200B' || c == '\u200C' || c == '\u200D' || c == '\u200E' || c == '\u200F'
+                    || c == '\u2060' || c == '\uFEFF' || c == '\u00AD') continue;
+            b.append(c);
+        }
+        return b.toString().trim();
     }
 
     private static int parseInt(String s, int fallback) {
