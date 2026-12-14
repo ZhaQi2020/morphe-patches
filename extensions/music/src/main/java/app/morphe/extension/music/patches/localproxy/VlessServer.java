@@ -1,0 +1,539 @@
+package app.morphe.extension.music.patches.localproxy;
+
+import android.util.Base64;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URL;
+import java.nio.charset.Charset;
+import java.security.SecureRandom;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
+
+/**
+ * VLESS (over WS/TLS) client with a local HTTP proxy frontend.
+ * Listens on 127.0.0.1:port and serves CONNECT / absolute-form requests.
+ */
+public class VlessServer {
+    private static final String TAG = "VlessCore";
+    private static final Charset ASCII = Charset.forName("ISO-8859-1");
+
+    /** 允许为 null：监听先起来，节点就绪后再挂上去，避免启动期端口无人监听。 */
+    private volatile Node node;
+    private final int localPort;
+    private final SecureRandom rnd = new SecureRandom();
+    private volatile boolean running;
+    private ServerSocket server;
+    private ExecutorService pool;
+
+    public volatile long bytesUp, bytesDown;
+    public volatile int connections;
+    public volatile int tunnelFailures;
+
+    public VlessServer(Node node, int localPort) {
+        this.node = node;
+        this.localPort = localPort;
+    }
+
+    /** 热切换节点，不重建监听，避免出现端口空窗。 */
+    public void setNode(Node n) {
+        this.node = n;
+    }
+
+    public Node node() {
+        return node;
+    }
+
+    public int port() {
+        return localPort;
+    }
+
+    public void start() throws IOException {
+        server = new ServerSocket();
+        server.setReuseAddress(true);
+        server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), localPort), 256);
+        running = true;
+        pool = Executors.newCachedThreadPool();
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                while (running) {
+                    try {
+                        final Socket c = server.accept();
+                        pool.submit(new Runnable() {
+                            public void run() {
+                                serve(c);
+                            }
+                        });
+                    } catch (IOException e) {
+                        if (!running) break;
+                    }
+                }
+            }
+        }, "accept");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    public void stop() {
+        running = false;
+        try {
+            if (server != null) server.close();
+        } catch (IOException ignored) {
+        }
+        if (pool != null) pool.shutdownNow();
+    }
+
+    // ---------------- http proxy frontend ----------------
+
+    private void serve(Socket client) {
+        try {
+            client.setTcpNoDelay(true);
+            InputStream cin = new BufferedInputStream(client.getInputStream());
+            OutputStream cout = client.getOutputStream();
+
+            // 有的客户端会直接用 TLS 连代理端口（Cronet 的 SCHEME_HTTPS）。这不是 HTTP，
+            // 硬读会得到一串二进制，报 no protocol 的假错误。这里先识别并给出可执行结论。
+            cin.mark(4);
+            int firstByte = cin.read();
+            cin.reset();
+            if (firstByte == 0x16) {
+                logOnce("detect-tls", "检测到对代理端口的 TLS 握手：请关掉 Network proxy 里的「使用 HTTPS」开关（内置代理是明文 HTTP）");
+                client.close();
+                return;
+            }
+
+            String reqLine = readLine(cin);
+            if (reqLine == null) {
+                client.close();
+                return;
+            }
+            Map<String, String> headers = new LinkedHashMap<>();
+            String line;
+            while ((line = readLine(cin)) != null && !line.isEmpty()) {
+                int i = line.indexOf(':');
+                if (i > 0) headers.put(line.substring(0, i).trim().toLowerCase(Locale.ROOT), line.substring(i + 1).trim());
+            }
+            String[] parts = reqLine.split(" ");
+            if (parts.length < 3 || !isHttpMethod(parts[0])) {
+                logOnce("bad-line-" + parts[0], "收到非 HTTP 请求行（可能是加密流量或非代理协议），已丢弃: "
+                        + new String(reqLine.getBytes(ASCII), Charset.forName("UTF-8")).substring(0, Math.min(24, reqLine.length())));
+                client.close();
+                return;
+            }
+            String method = parts[0], target = parts[1];
+
+            Node n = node;
+            if (n == null) {
+                // 节点还没选好：先给出明确响应，避免上层连上来直接 RST
+                cout.write("HTTP/1.1 503 Service Unavailable\r\n"
+                        .concat("Content-Length: 0\r\nConnection: close\r\n\r\n").getBytes(ASCII));
+                cout.flush();
+                client.close();
+                return;
+            }
+
+            if (method.equalsIgnoreCase("CONNECT")) {
+                int i = target.lastIndexOf(':');
+                String host = target.substring(0, i);
+                int dport = Integer.parseInt(target.substring(i + 1));
+                Tunnel t = openTunnel(host, dport);
+                connections++;
+                cout.write("HTTP/1.1 200 Connection established\r\n\r\n".getBytes(ASCII));
+                cout.flush();
+                pump(t, cin, cout, client);
+            } else {
+                URL u = new URL(target);
+                String host = u.getHost();
+                int dport = u.getPort() > 0 ? u.getPort() : ("https".equals(u.getProtocol()) ? 443 : 80);
+                StringBuilder sb = new StringBuilder();
+                sb.append(method).append(' ').append(u.getFile().isEmpty() ? "/" : u.getFile()).append(" HTTP/1.1\r\n");
+                for (Map.Entry<String, String> e : headers.entrySet()) {
+                    if (e.getKey().equals("proxy-connection") || e.getKey().equals("proxy-authorization")) continue;
+                    sb.append(e.getKey()).append(": ").append(e.getValue()).append("\r\n");
+                }
+                sb.append("\r\n");
+                Tunnel t = openTunnel(host, dport);
+                connections++;
+                t.out.write(sb.toString().getBytes(ASCII));
+                t.out.flush();
+                pump(t, cin, cout, client);
+            }
+        } catch (Exception e) {
+            ProxyLog.w("serve: " + e);
+            try {
+                client.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private static boolean isHttpMethod(String m) {
+        return "CONNECT".equalsIgnoreCase(m) || "GET".equalsIgnoreCase(m) || "POST".equalsIgnoreCase(m)
+                || "HEAD".equalsIgnoreCase(m) || "PUT".equalsIgnoreCase(m) || "OPTIONS".equalsIgnoreCase(m)
+                || "DELETE".equalsIgnoreCase(m) || "PATCH".equalsIgnoreCase(m) || "TRACE".equalsIgnoreCase(m);
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<String, Boolean> LOGGED =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static void logOnce(String key, String message) {
+        if (LOGGED.putIfAbsent(key, Boolean.TRUE) == null) ProxyLog.w(message);
+    }
+
+    private void pump(final Tunnel t, InputStream cin, OutputStream cout, Socket client) {
+        Thread up = new Thread(new Runnable() {
+            public void run() {
+                byte[] buf = new byte[16384];
+                try {
+                    int n;
+                    while ((n = cin.read(buf)) > 0) {
+                        t.out.write(buf, 0, n);
+                        t.out.flush();
+                        bytesUp += n;
+                    }
+                } catch (IOException ignored) {
+                }
+                t.closeQuietly();
+            }
+        });
+        up.setDaemon(true);
+        up.start();
+        byte[] buf = new byte[16384];
+        try {
+            int n;
+            while ((n = t.in.read(buf, 0, buf.length)) > 0) {
+                cout.write(buf, 0, n);
+                cout.flush();
+                bytesDown += n;
+            }
+        } catch (IOException ignored) {
+        }
+        t.closeQuietly();
+        try {
+            client.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    // ---------------- vless tunnel ----------------
+
+    static class Tunnel {
+        SSLSocket ssl;
+        InputStream in;
+        OutputStream out;
+
+        void closeQuietly() {
+            try {
+                ssl.close();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private SSLSocket connectTls() throws IOException {
+        SSLSocket ssl = handshake((SSLSocketFactory) SSLSocketFactory.getDefault(), true);
+        if (ssl != null) return ssl;
+        ssl = handshake(Latency.permissive(), false);
+        if (ssl != null) return ssl;
+        throw new IOException("tls connect failed");
+    }
+
+    private SSLSocket handshake(SSLSocketFactory f, boolean verify) {
+        Socket plain = new Socket();
+        try {
+            plain.connect(new InetSocketAddress(node.server, node.port), 15000);
+            plain.setTcpNoDelay(true);
+            SSLSocket ssl = (SSLSocket) f.createSocket(plain, node.sni, node.port, true);
+            SSLParameters p = ssl.getSSLParameters();
+            p.setServerNames(Collections.singletonList(new SNIHostName(node.sni)));
+            p.setApplicationProtocols(new String[]{"http/1.1"});
+            ssl.setSSLParameters(p);
+            ssl.setSoTimeout(15000);
+            ssl.startHandshake();
+            return ssl;
+        } catch (Exception e) {
+            try {
+                plain.close();
+            } catch (IOException ignored) {
+            }
+            if (verify) ProxyLog.i("verified handshake failed, will retry permissive: " + e);
+            return null;
+        }
+    }
+
+    private Tunnel openTunnel(String host, int dport) throws Exception {
+        try {
+            Tunnel t = openTunnel0(host, dport);
+            tunnelFailures = 0;
+            return t;
+        } catch (Exception e) {
+            tunnelFailures++;
+            throw e;
+        }
+    }
+
+    private Tunnel openTunnel0(String host, int dport) throws Exception {
+        SSLSocket ssl = connectTls();
+        ssl.setSoTimeout(0);
+        if (node.ws) {
+            wsHandshake(ssl);
+            WsOut out = new WsOut(ssl.getOutputStream(), rnd);
+            WsIn raw = new WsIn(new BufferedInputStream(ssl.getInputStream()), out);
+            out.write(vlessHeader(host, dport));
+            out.flush();
+            Tunnel t = new Tunnel();
+            t.ssl = ssl;
+            t.out = out;
+            t.in = new HeaderSkip(raw);
+            return t;
+        } else {
+            OutputStream out = new BufferedOutputStream(ssl.getOutputStream(), 16384);
+            InputStream in = new BufferedInputStream(ssl.getInputStream(), 16384);
+            out.write(vlessHeader(host, dport));
+            out.flush();
+            Tunnel t = new Tunnel();
+            t.ssl = ssl;
+            t.out = out;
+            t.in = new HeaderSkip(in);
+            return t;
+        }
+    }
+
+    private void wsHandshake(SSLSocket ssl) throws IOException {
+        byte[] key = new byte[16];
+        rnd.nextBytes(key);
+        String req = "GET " + node.path + " HTTP/1.1\r\n"
+                + "Host: " + node.host + "\r\n"
+                + "Upgrade: websocket\r\n"
+                + "Connection: Upgrade\r\n"
+                + "Sec-WebSocket-Key: " + Base64.encodeToString(key, Base64.NO_WRAP) + "\r\n"
+                + "Sec-WebSocket-Version: 13\r\n\r\n";
+        OutputStream o = ssl.getOutputStream();
+        o.write(req.getBytes(ASCII));
+        o.flush();
+        InputStream in = new BufferedInputStream(ssl.getInputStream());
+        String status = readLine(in);
+        if (status == null || !status.contains("101")) throw new IOException("ws handshake: " + status);
+        String h;
+        while ((h = readLine(in)) != null && !h.isEmpty()) {
+            // drain
+        }
+    }
+
+    private byte[] vlessHeader(String host, int port) {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        b.write(0);
+        byte[] id = uuidBytes(node.uuid);
+        b.write(id, 0, id.length);
+        b.write(0);
+        b.write(1);
+        b.write((port >> 8) & 0xff);
+        b.write(port & 0xff);
+        if (host.matches("^\\d{1,3}(\\.\\d{1,3}){3}$")) {
+            b.write(1);
+            for (String seg : host.split("\\.")) b.write(Integer.parseInt(seg));
+        } else if (host.contains(":")) {
+            try {
+                for (byte x : InetAddress.getByName(host).getAddress()) b.write(x);
+            } catch (Exception e) {
+                byte[] d = host.getBytes(Charset.forName("UTF-8"));
+                b.write(2);
+                b.write(d.length);
+                b.write(d, 0, d.length);
+                return b.toByteArray();
+            }
+            b.write(3);
+        } else {
+            byte[] d = host.getBytes(Charset.forName("UTF-8"));
+            b.write(2);
+            b.write(d.length);
+            b.write(d, 0, d.length);
+        }
+        return b.toByteArray();
+    }
+
+    private static byte[] uuidBytes(String uuid) {
+        String s = uuid.replace("-", "");
+        byte[] out = new byte[16];
+        for (int i = 0; i < 16 && i * 2 + 1 < s.length(); i++) {
+            out[i] = (byte) Integer.parseInt(s.substring(i * 2, i * 2 + 2), 16);
+        }
+        return out;
+    }
+
+    // ---------------- websocket framing ----------------
+
+    static class WsOut extends OutputStream {
+        private final OutputStream out;
+        private final SecureRandom rnd;
+
+        WsOut(OutputStream out, SecureRandom rnd) {
+            this.out = out;
+            this.rnd = rnd;
+        }
+
+        public synchronized void write(int b) throws IOException {
+            write(new byte[]{(byte) b}, 0, 1);
+        }
+
+        public synchronized void write(byte[] p, int off, int len) throws IOException {
+            if (len <= 0) return;
+            byte[] t = new byte[len];
+            System.arraycopy(p, off, t, 0, len);
+            writeFrame(0x82, t);
+        }
+
+        synchronized void writeFrame(int opcode, byte[] p) throws IOException {
+            ByteArrayOutputStream h = new ByteArrayOutputStream();
+            h.write(0x80 | opcode);
+            int len = p.length;
+            if (len < 126) {
+                h.write(0x80 | len);
+            } else if (len < 65536) {
+                h.write(0x80 | 126);
+                h.write((len >> 8) & 0xff);
+                h.write(len & 0xff);
+            } else {
+                h.write(0x80 | 127);
+                for (int i = 7; i >= 0; i--) h.write((int) (((long) len >> (8 * i)) & 0xff));
+            }
+            byte[] mask = new byte[4];
+            rnd.nextBytes(mask);
+            h.write(mask, 0, 4);
+            out.write(h.toByteArray());
+            byte[] buf = new byte[len];
+            for (int i = 0; i < len; i++) buf[i] = (byte) (p[i] ^ mask[i & 3]);
+            out.write(buf);
+        }
+
+        public synchronized void flush() throws IOException {
+            out.flush();
+        }
+    }
+
+    static class WsIn extends InputStream {
+        private final InputStream in;
+        private final WsOut out;
+        private byte[] buf = new byte[0];
+        private int pos = 0;
+
+        WsIn(InputStream in, WsOut out) {
+            this.in = in;
+            this.out = out;
+        }
+
+        private void fill() throws IOException {
+            while (pos >= buf.length) {
+                pos = 0;
+                int b0 = in.read();
+                if (b0 < 0) throw new EOFException();
+                int b1 = in.read();
+                if (b1 < 0) throw new EOFException();
+                int opcode = b0 & 0x0f;
+                long len = b1 & 0x7f;
+                if (len == 126) {
+                    len = ((in.read() & 0xff) << 8) | (in.read() & 0xff);
+                } else if (len == 127) {
+                    len = 0;
+                    for (int i = 0; i < 8; i++) len = (len << 8) | (in.read() & 0xff);
+                }
+                byte[] mask = null;
+                if ((b1 & 0x80) != 0) {
+                    mask = new byte[4];
+                    readFully(mask);
+                }
+                byte[] payload = new byte[(int) len];
+                readFully(payload);
+                if (mask != null) for (int i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
+
+                if (opcode == 8) throw new EOFException("ws close");
+                if (opcode == 9) {
+                    out.writeFrame(0x8a, payload);
+                    out.flush();
+                    continue;
+                }
+                if (opcode == 10) continue;
+                buf = payload;
+            }
+        }
+
+        private void readFully(byte[] b) throws IOException {
+            int off = 0;
+            while (off < b.length) {
+                int n = in.read(b, off, b.length - off);
+                if (n < 0) throw new EOFException();
+                off += n;
+            }
+        }
+
+        public int read() throws IOException {
+            if (pos >= buf.length) fill();
+            return buf[pos++] & 0xff;
+        }
+
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (pos >= buf.length) fill();
+            int n = Math.min(len, buf.length - pos);
+            System.arraycopy(buf, pos, b, off, n);
+            pos += n;
+            return n;
+        }
+    }
+
+    /** Drops the 2 byte vless response header (version + addon length) lazily. */
+    static class HeaderSkip extends InputStream {
+        private final InputStream in;
+        private boolean done;
+
+        HeaderSkip(InputStream in) {
+            this.in = in;
+        }
+
+        private void ensure() throws IOException {
+            if (done) return;
+            in.read();
+            int addon = in.read();
+            for (int i = 0; i < addon; i++) in.read();
+            done = true;
+        }
+
+        public int read() throws IOException {
+            ensure();
+            return in.read();
+        }
+
+        public int read(byte[] b, int off, int len) throws IOException {
+            ensure();
+            return in.read(b, off, len);
+        }
+    }
+
+    static String readLine(InputStream in) throws IOException {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        int c;
+        while ((c = in.read()) >= 0) {
+            if (c == '\n') return new String(b.toByteArray(), ASCII).replace("\r", "");
+            b.write(c);
+            if (b.size() > 8192) break;
+        }
+        return b.size() == 0 ? null : new String(b.toByteArray(), ASCII);
+    }
+}

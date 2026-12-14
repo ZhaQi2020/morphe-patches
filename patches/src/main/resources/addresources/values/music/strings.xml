@@ -1167,4 +1167,16 @@ To keep it working during background playback, set the battery usage of YouTube 
     <string name="morphe_music_smart_loudness_auto_limit">Reduce distortion automatically</string>
     <string name="morphe_music_smart_loudness_auto_limit_summary">Limits the boost to +2 dB. A higher boost without this needs to be confirmed</string>
     <string name="morphe_music_smart_loudness_confirm_gain">Boost quiet tracks up to +%1$d dB? Loud parts are compressed and Crossfade limits overlapping tracks, but the audio can still clip and distort.</string>
+
+    <!-- misc.proxy.localProxyHostPatch -->
+    <string name="morphe_local_proxy_screen_title">Built-in proxy</string>
+    <string name="morphe_local_proxy_screen_summary">Runs a VLESS (WS/TLS) client inside the app and keeps it on the fastest node</string>
+    <string name="morphe_local_proxy_enabled_title">Enable built-in proxy</string>
+    <string name="morphe_local_proxy_enabled_summary">Listens on 127.0.0.1. Point the Network proxy patch at the same host and port</string>
+    <string name="morphe_local_proxy_sub_url_title">Subscription URL</string>
+    <string name="morphe_local_proxy_sub_url_summary">base64 or plain-text VLESS subscription. Leave empty to use the URL baked into the patch</string>
+    <string name="morphe_local_proxy_port_title">Local port</string>
+    <string name="morphe_local_proxy_port_summary">Must match the port set in Network proxy. A change takes effect after restarting the app</string>
+    <string name="morphe_local_proxy_status_title">Status</string>
+    <string name="morphe_local_proxy_status_summary">Current node. Tap to fetch the subscription and re-measure</string>
 </resources>

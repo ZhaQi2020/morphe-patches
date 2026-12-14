@@ -1097,4 +1097,25 @@ Second \"item\" text"</string>
   <string name="morphe_music_smart_loudness_auto_limit">自动减少失真</string>
   <string name="morphe_music_smart_loudness_auto_limit_summary">将增益限制在 +2 dB。若不启用此项且增益较高，则需要确认</string>
   <string name="morphe_music_smart_loudness_confirm_gain">将安静曲目的增益提升至 +%1$d dB？虽然响亮部分已被压缩且淡入淡出限制了重叠曲目，但音频仍可能出现削波和失真。</string>
+
+  <string name="morphe_local_proxy_screen_title">内置代理</string>
+  <string name="morphe_local_proxy_enabled">启用内置代理</string>
+  <string name="morphe_local_proxy_enabled_summary">在 App 内运行 VLESS(WS/TLS) 客户端并监听 127.0.0.1。Network proxy 要填同一个端口</string>
+  <string name="morphe_local_proxy_sub_url">订阅地址</string>
+  <string name="morphe_local_proxy_sub_url_summary">base64 或明文 VLESS 订阅。留空则使用补丁内置的地址</string>
+  <string name="morphe_local_proxy_port">本地端口</string>
+  <string name="morphe_local_proxy_port_summary">必须与 Network proxy 中填写的端口一致，改动后需重启 App</string>
+  <string name="morphe_local_proxy_status">当前状态</string>
+  <string name="morphe_local_proxy_status_summary">当前节点。点按可立即拉取订阅并重新测速</string>
+
+  <string name="morphe_local_proxy_screen_title">内置代理</string>
+  <string name="morphe_local_proxy_screen_summary">在 App 内运行 VLESS(WS/TLS) 客户端，并自动停在延迟最低的节点上</string>
+  <string name="morphe_local_proxy_enabled_title">启用内置代理</string>
+  <string name="morphe_local_proxy_enabled_summary">监听 127.0.0.1，Network proxy 要填同一个主机和端口</string>
+  <string name="morphe_local_proxy_sub_url_title">订阅地址</string>
+  <string name="morphe_local_proxy_sub_url_summary">base64 或明文 VLESS 订阅。留空则使用补丁内置的地址</string>
+  <string name="morphe_local_proxy_port_title">本地端口</string>
+  <string name="morphe_local_proxy_port_summary">必须与 Network proxy 中填写的端口一致，改动后需重启 App</string>
+  <string name="morphe_local_proxy_status_title">当前状态</string>
+  <string name="morphe_local_proxy_status_summary">当前节点。点按可立即拉取订阅并重新测速</string>
 </resources>
