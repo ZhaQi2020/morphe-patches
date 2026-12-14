@@ -96,7 +96,10 @@ jobs:
           VERSION: ${{ steps.version.outputs.final }}
           UPSTREAM: ${{ steps.upstream.outputs.sha }}
           MERGED: ${{ steps.upstream.outputs.merged }}
-        run: python3 .github/scripts/make_local_proxy_bundle.py
+          LP_SIGNING_KEY: ${{ secrets.LP_SIGNING_KEY }}
+        run: |
+          python3 -m pip install --quiet cryptography
+          python3 .github/scripts/make_local_proxy_bundle.py
 
       - name: Publish release
         env:

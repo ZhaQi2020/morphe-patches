@@ -3,7 +3,7 @@
 这个 fork 里加了两个东西：
 
 - `.github/workflows/local-proxy-release.yml`：每天合并一次上游 `MorpheApp/morphe-patches` 的 `main`，构建带内置代理的补丁包，发布到固定 Release `lp-latest`，并把 `patches-bundle.json` 写回仓库。
-- `.github/scripts/make_local_proxy_bundle.py`：生成 Manager 认的清单文件。
+- `.github/scripts/make_local_proxy_bundle.py`：生成 Manager 认的清单文件，并用固定的 Ed25519 密钥给 mpp 签名、验证。
 
 ## 在 Manager 里怎么加
 
@@ -55,9 +55,14 @@ git push
 
 我们的改动九成是新增文件，只有 `NetworkProxyPatch.kt` 里插了几行指令，冲突概率很低。
 
+## 签名与首次迁移
+
+- 私钥只存在 GitHub Actions Secret `LP_SIGNING_KEY`，公钥在仓库根目录的 `lp-signing.pub`。每次构建都用同一把密钥签名，签名内嵌在 mpp 的 ZIP comment 里。
+- 早期 `2.5.x` 包没有正确配置公钥。第一次从旧源升级到签名版时，如果 Manager 提示「密钥已更改」，点那条警告核对新公钥指纹为 `c74e 719d 4cfd f7b5`，确认信任即可；也可以删除这个源后重新添加。官方 Morphe Patches 源不要动。
+- 后续更新必须继续使用同一密钥；脚本缺少 Secret 时会直接停止发布，不会退回未签名包。
+
 ## 已知限制
 
-- **没有签名**。官方包用 `MORPHE_SIGNING_KEY` 签，我们没有私钥，所以 `public_key` 是空的，Manager 会跳过签名校验。只在你自己设备上用没问题，别拿去做公开分发。
 - **Release 里的 mpp 每次被删了重建**，所以下载链接固定是 `.../releases/download/lp-latest/patches-<版本>-lp.mpp`，但同一个 tag 下同一时刻只有一个 mpp。已经装好的旧包不受影响。
 - **首次 push 后要等 CI 跑完**（约 6–8 分钟）才会有 `patches-bundle.json` 和 Release。在那之前加源会报 `Metadata N/A`。
 

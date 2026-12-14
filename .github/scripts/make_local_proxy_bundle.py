@@ -10,15 +10,20 @@
   VERSION   发布版本号，形如 2.5.137
   UPSTREAM  本次同步的上游 main commit 短 SHA
   MERGED    上游是否成功合并（true / false）
+  LP_SIGNING_KEY  Base64 编码的 32 字节 Ed25519 私钥，存 GitHub Actions Secret
 """
 
+import base64
 import glob
+import hashlib
 import json
 import os
-import re
 import shutil
-import subprocess
+import struct
 from datetime import datetime, timezone
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 REPO = os.environ["GITHUB_REPOSITORY"]
 VERSION = os.environ["VERSION"]
@@ -38,6 +43,59 @@ def find_bundle():
     if not candidates:
         raise SystemExit("找不到 .mpp 产物，先确认 buildAndroid 成功")
     return max(candidates, key=os.path.getmtime)
+
+
+def sign_bundle(path):
+    """按 Morphe 的 MorpheSig1 格式给 mpp 的 ZIP comment 签名，并返回 Base64 公钥。
+
+    签名内容是 ASCII ``MorpheSig1`` + 未签名 ZIP 的 SHA-256；ZIP comment 本身
+    不参与摘要。密钥与官方无关，只用于这个 fork，Manager 第一次安装后固定它。
+    """
+    encoded_key = os.environ.get("LP_SIGNING_KEY", "").strip()
+    if not encoded_key:
+        raise SystemExit("缺少 LP_SIGNING_KEY Actions Secret，拒绝发布未签名补丁包")
+
+    seed = base64.b64decode(encoded_key, validate=True)
+    if len(seed) != 32:
+        raise SystemExit("LP_SIGNING_KEY 必须是 Base64 编码的 32 字节 Ed25519 私钥")
+    private_key = Ed25519PrivateKey.from_private_bytes(seed)
+    public_raw = private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    public_key = base64.b64encode(public_raw).decode("ascii")
+
+    with open(path, "rb") as f:
+        data = f.read()
+    eocd = data.rfind(b"PK\x05\x06")
+    if eocd < 0 or eocd + 22 > len(data):
+        raise SystemExit(f"{path} 不是完整 ZIP，不能签名")
+    comment_length = struct.unpack_from("<H", data, eocd + 20)[0]
+    if eocd + 22 + comment_length != len(data):
+        raise SystemExit(f"{path} 的 ZIP 尾部结构异常，不能签名")
+    if comment_length:
+        raise SystemExit(f"{path} 已有 ZIP comment；请先使用未签名产物")
+
+    signature = private_key.sign(b"MorpheSig1" + hashlib.sha256(data).digest())
+    comment = b"MorpheSig1 " + base64.b64encode(public_raw) + b" " + base64.b64encode(signature)
+    signed = data[:eocd + 20] + struct.pack("<H", len(comment)) + comment
+    with open(path, "wb") as f:
+        f.write(signed)
+
+    # 发布前独立验证一遍，避免密钥、EOCD 偏移或编码错误把坏包发出去。
+    actual_comment = signed[eocd + 22:]
+    parts = actual_comment.split(b" ")
+    if len(parts) != 3 or parts[0] != b"MorpheSig1":
+        raise SystemExit("写入签名 comment 失败")
+    unsigned = signed[:eocd + 20] + b"\x00\x00"
+    private_key.public_key().verify(
+        base64.b64decode(parts[2]),
+        b"MorpheSig1" + hashlib.sha256(unsigned).digest(),
+    )
+    if base64.b64decode(parts[1]) != public_raw:
+        raise SystemExit("签名中的公钥不匹配")
+    print(f"签名完成并验证通过，公钥指纹 {hashlib.sha256(public_raw).hexdigest()[:16]}")
+    return public_key
 
 
 def read_upstream_version():
@@ -70,6 +128,7 @@ def main():
     mpp_path = os.path.join(DIST, mpp_name)
     shutil.copyfile(src, mpp_path)
     print(f"产物 {src} -> {mpp_path} ({os.path.getsize(mpp_path) / 1048576:.1f} MB)")
+    public_key = sign_bundle(mpp_path)
 
     upstream_version = read_upstream_version()
     download_url = f"https://github.com/{REPO}/releases/download/{TAG}/{mpp_name}"
@@ -94,10 +153,10 @@ def main():
         "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
         "description": description,
         "download_url": download_url,
-        # 我们不做签名，Manager 会跳过签名校验。
+        # 签名内嵌在 mpp 的 ZIP comment 中，不需要额外的 .asc 文件。
         "signature_download_url": "",
         "version": VERSION,
-        "public_key": "",
+        "public_key": public_key,
     }
 
     for target in ("patches-bundle.json", os.path.join(DIST, "patches-bundle.json")):
