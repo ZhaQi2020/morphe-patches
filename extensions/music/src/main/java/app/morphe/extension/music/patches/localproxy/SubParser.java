@@ -2,28 +2,52 @@ package app.morphe.extension.music.patches.localproxy;
 
 import android.util.Base64;
 
-import java.net.URI;
 import java.net.URLDecoder;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * 解析 vless:// 订阅。
+ *
+ * 不用 java.net.URI：机场给的节点名经常带空格、emoji、竖线，URI 构造会直接抛
+ * URISyntaxException，整行被丢掉。之前"20 个节点只解析出 2 个"就是这么来的，
+ * 候选只剩两个、其中一个还是坏的，于是满屏 timeout。这里改成手工切分。
+ */
 public class SubParser {
+
+    static class ParseResult {
+        final List<Node> nodes = new ArrayList<>();
+        int total, dropped;
+        String firstDropReason = "";
+    }
 
     /** Subscription body may be raw vless:// lines or base64 of them. */
     public static List<Node> parse(String body) {
-        if (body == null) return new ArrayList<>();
+        return parseDetailed(body).nodes;
+    }
+
+    public static ParseResult parseDetailed(String body) {
+        ParseResult result = new ParseResult();
+        if (body == null) return result;
         String text = body.trim();
         if (!text.contains("vless://") && !text.contains("://")) {
             text = decodeBase64(text);
         }
-        List<Node> nodes = new ArrayList<>();
         for (String line : text.split("\\r?\\n")) {
             line = line.trim();
             if (!line.startsWith("vless://")) continue;
+            result.total++;
             Node n = parseNode(line);
-            if (n != null) nodes.add(n);
+            if (n != null) {
+                result.nodes.add(n);
+            } else {
+                result.dropped++;
+                if (result.firstDropReason.isEmpty()) {
+                    result.firstDropReason = line.length() > 90 ? line.substring(0, 90) : line;
+                }
+            }
         }
-        return nodes;
+        return result;
     }
 
     static String decodeBase64(String s) {
@@ -43,26 +67,70 @@ public class SubParser {
         return new String(raw);
     }
 
+    private static String dec(String v) {
+        try {
+            return URLDecoder.decode(v, "UTF-8");
+        } catch (Exception e) {
+            return v;
+        }
+    }
+
     static Node parseNode(String line) {
         try {
-            URI u = new URI(line);
-            Node n = new Node();
-            n.uuid = u.getUserInfo() == null ? "" : u.getUserInfo();
-            n.server = u.getHost() == null ? "" : u.getHost();
-            n.port = u.getPort() > 0 ? u.getPort() : 443;
-            if (n.server.isEmpty() || n.uuid.isEmpty()) return null;
+            String s = line.substring("vless://".length());
 
-            String frag = u.getFragment();
-            n.name = frag == null ? n.server : URLDecoder.decode(frag, "UTF-8");
+            String frag = null;
+            int hash = s.indexOf('#');
+            if (hash >= 0) {
+                frag = s.substring(hash + 1);
+                s = s.substring(0, hash);
+            }
+
+            String query = null;
+            int q = s.indexOf('?');
+            if (q >= 0) {
+                query = s.substring(q + 1);
+                s = s.substring(0, q);
+            }
+
+            int at = s.lastIndexOf('@');
+            if (at <= 0) return null;
+            String uuid = s.substring(0, at);
+            String hostPort = s.substring(at + 1);
+            if (uuid.isEmpty() || hostPort.isEmpty()) return null;
+
+            String server;
+            int port = 443;
+            if (hostPort.startsWith("[")) {           // [IPv6]:port
+                int rb = hostPort.indexOf(']');
+                if (rb < 0) return null;
+                server = hostPort.substring(1, rb);
+                int c = hostPort.indexOf(':', rb);
+                if (c > 0) port = parseInt(hostPort.substring(c + 1), 443);
+            } else {
+                int c = hostPort.lastIndexOf(':');
+                if (c > 0) {
+                    server = hostPort.substring(0, c);
+                    port = parseInt(hostPort.substring(c + 1), 443);
+                } else {
+                    server = hostPort;
+                }
+            }
+            if (server.isEmpty()) return null;
+
+            Node n = new Node();
+            n.uuid = uuid;
+            n.server = server;
+            n.port = port;
+            n.name = frag == null || frag.isEmpty() ? server : dec(frag);
 
             String net = "tcp", sec = "none", path = "/", host = "", sni = "";
-            String q = u.getRawQuery();
-            if (q != null) {
-                for (String kv : q.split("&")) {
+            if (query != null) {
+                for (String kv : query.split("&")) {
                     int i = kv.indexOf('=');
                     if (i <= 0) continue;
                     String k = kv.substring(0, i);
-                    String v = URLDecoder.decode(kv.substring(i + 1), "UTF-8");
+                    String v = dec(kv.substring(i + 1));
                     if (k.equals("type")) net = v;
                     else if (k.equals("security")) sec = v;
                     else if (k.equals("path")) path = v;
@@ -70,7 +138,8 @@ public class SubParser {
                     else if (k.equals("sni")) sni = v;
                 }
             }
-            if (!sec.equalsIgnoreCase("tls")) return null;          // 仅支持 TLS 节点
+
+            if (!sec.equalsIgnoreCase("tls")) return null;                      // 只支持 TLS
             if (!net.equalsIgnoreCase("ws") && !net.equalsIgnoreCase("tcp")) return null;
             n.ws = net.equalsIgnoreCase("ws");
             n.path = path.isEmpty() ? "/" : path;
@@ -79,6 +148,15 @@ public class SubParser {
             return n;
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    private static int parseInt(String s, int fallback) {
+        try {
+            int v = Integer.parseInt(s.trim());
+            return v > 0 && v < 65536 ? v : fallback;
+        } catch (Exception e) {
+            return fallback;
         }
     }
 }

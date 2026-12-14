@@ -21,23 +21,58 @@ import javax.net.ssl.SNIHostName;
 
 public class Latency {
 
+    private static volatile SSLSocketFactory SHARED;
+
+    static TrustManager[] permissiveTrust() {
+        return new TrustManager[]{new X509TrustManager() {
+            public void checkClientTrusted(X509Certificate[] c, String a) {
+            }
+
+            public void checkServerTrusted(X509Certificate[] c, String a) {
+            }
+
+            public X509Certificate[] getAcceptedIssuers() {
+                return new X509Certificate[0];
+            }
+        }};
+    }
+
     static SSLSocketFactory permissive() {
         try {
             SSLContext ctx = SSLContext.getInstance("TLS");
-            ctx.init(null, new TrustManager[]{new X509TrustManager() {
-                public void checkClientTrusted(X509Certificate[] c, String a) {
-                }
-
-                public void checkServerTrusted(X509Certificate[] c, String a) {
-                }
-
-                public X509Certificate[] getAcceptedIssuers() {
-                    return new X509Certificate[0];
-                }
-            }}, new java.security.SecureRandom());
+            ctx.init(null, permissiveTrust(), new java.security.SecureRandom());
             return ctx.getSocketFactory();
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    /**
+     * 全进程共用的 TLS 工厂，并打开会话缓存。
+     *
+     * 每建一条隧道都新建 SSLContext 的话，TLS session 复用永远是空的，每次都要完整握手
+     * （一次 1~2 个 RTT，跨境线路更久）。共用一个带缓存的 context 能省掉大部分重复握手，
+     * 这是"连接特别慢"里最容易被忽略的一块。
+     */
+    static SSLSocketFactory sharedFactory() {
+        SSLSocketFactory f = SHARED;
+        if (f != null) return f;
+        synchronized (Latency.class) {
+            if (SHARED == null) {
+                try {
+                    SSLContext ctx = SSLContext.getInstance("TLS");
+                    ctx.init(null, permissiveTrust(), new java.security.SecureRandom());
+                    javax.net.ssl.SSLSessionContext sc = ctx.getClientSessionContext();
+                    if (sc != null) {
+                        sc.setSessionCacheSize(64);
+                        sc.setSessionTimeout(3600);
+                    }
+                    SHARED = ctx.getSocketFactory();
+                } catch (Exception e) {
+                    SHARED = (SSLSocketFactory) SSLSocketFactory.getDefault();
+                }
+            }
+            return SHARED;
         }
     }
 
@@ -176,6 +211,70 @@ public class Latency {
         }
         pool.shutdownNow();
         return nodes;
+    }
+
+    /**
+     * 对已经 TCP 可达的节点做真实探测（经隧道请求 gstatic），通过的才留下。
+     * 返回按真实耗时升序排好的子集。
+     */
+    public static List<Node> probeThrough(List<Node> nodes) {
+        if (nodes.isEmpty()) return nodes;
+
+        List<Node> pool = new ArrayList<>();
+        for (Node n : nodes) {
+            if (n.latency > 0 && !VlessProbe.blacklisted(n)) pool.add(n);
+        }
+        if (pool.isEmpty()) return pool;
+
+        List<Node> verified = new ArrayList<>();
+        int tried = 0;
+        // 先测 TCP 最快的一批；全挂了再拿剩下的补一轮，避免"最快的那批恰好都是坏节点"。
+        while (tried < pool.size() && verified.isEmpty()) {
+            int end = Math.min(tried + ProxyConfig.PROBE_HTTP_CANDIDATES, pool.size());
+            List<Node> batch = new ArrayList<>(pool.subList(tried, end));
+            tried = end;
+            List<Node> passed = probeBatch(batch);
+            verified.addAll(passed);
+        }
+        sortByLatency(verified);
+        return verified;
+    }
+
+    private static List<Node> probeBatch(List<Node> batch) {
+        ExecutorService pool = Executors.newFixedThreadPool(Math.min(4, batch.size()));
+        List<Future<?>> fs = new ArrayList<>();
+        for (final Node n : batch) {
+            fs.add(pool.submit(new Callable<Void>() {
+                public Void call() {
+                    int ms = VlessProbe.probeDefault(n);
+                    n.latency = ms > 0 ? ms : -1;
+                    return null;
+                }
+            }));
+        }
+        for (Future<?> f : fs) {
+            try {
+                f.get();
+            } catch (Exception ignored) {
+            }
+        }
+        pool.shutdownNow();
+
+        List<Node> passed = new ArrayList<>();
+        for (Node n : batch) {
+            if (n.latency > 0) passed.add(n);
+        }
+        return passed;
+    }
+
+    private static void sortByLatency(List<Node> nodes) {
+        Collections.sort(nodes, new java.util.Comparator<Node>() {
+            public int compare(Node a, Node b) {
+                int x = a.latency <= 0 ? Integer.MAX_VALUE : a.latency;
+                int y = b.latency <= 0 ? Integer.MAX_VALUE : b.latency;
+                return Integer.compare(x, y);
+            }
+        });
     }
 
     public static int bestIndex(List<Node> nodes) {

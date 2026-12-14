@@ -24,6 +24,35 @@ public final class ProxyConfig {
     public static final int PROBE_TIMEOUT_MS = 6000;
 
     /**
+     * 同时在跑的隧道数上限。Cronet 一次会开几十上百条连接，全压到一个机场节点上会被限速，
+     * 表现为满屏 connecting timeout。超出的连接排队等待，而不是直接被拒。
+     */
+    public static final int MAX_TUNNELS = 32;
+
+    /** 隧道名额已满时，单条连接最多排队多久。 */
+    public static final long SLOT_WAIT_MS = 12000L;
+
+    /**
+     * 真实可用性探测：经候选节点发一个 HTTP 请求，能拿到 200/204 才算真的能用。
+     * 只看 TCP 延迟会被"端口开着但转发烂掉"的节点骗到。
+     */
+    public static final String PROBE_HTTP_HOST = "www.gstatic.com";
+
+    public static final String PROBE_HTTP_PATH = "/generate_204";
+
+    /** 真实探测的超时，比 TCP 探测宽一些，因为要等整条链路跑通。 */
+    public static final int PROBE_HTTP_TIMEOUT_MS = 9000;
+
+    /** 只有真实探测通过的节点才会被拿去排序；这个数量决定要不要再做一次深度校验。 */
+    public static final int PROBE_HTTP_CANDIDATES = 8;
+
+    /** 连续失败这么多次就临时拉黑该节点，避免在两个坏节点之间来回切。 */
+    public static final int NODE_BLACKLIST_FAILURES = 3;
+
+    /** 拉黑时长。过一段时间再给它机会。 */
+    public static final long NODE_BLACKLIST_MS = 5L * 60L * 1000L;
+
+    /**
      * 直连拉订阅失败时，依次尝试通过这些本地端口拉，用来借 NekoBox 等已有工具的混合端口。
      * 2080 是 NekoBox / sing-box 的常见默认混合端口，其余为常见 HTTP 代理端口。
      */

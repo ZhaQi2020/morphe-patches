@@ -221,24 +221,16 @@ public final class ProxyHost {
         ProxyLog.i("TCP 可达 " + reachable + "/" + nodes.size()
                 + "，最优 " + hostOf(nodes.get(0)) + " " + nodes.get(0).latency + "ms");
 
-        // 只对前几个做真实握手校验，端口开着但 TLS/WS 坏掉的节点在这里被剔掉
-        List<Node> verified = new ArrayList<>();
-        for (Node n : nodes) {
-            if (verified.size() >= 3) break;
-            if (n.latency <= 0) continue;
-            if (Latency.probeTlsWs(n)) {
-                verified.add(n);
-            } else {
-                ProxyLog.w("握手校验未通过，跳过 " + hostOf(n));
-            }
-        }
+        // 真正跑一遍链路：TCP 通不算数，必须经该节点发出一 HTTP 请求并拿到 200/204。
+        // 旧版只做到 WS 101 就认，日志里"握手校验通过 1 个"之后立刻全是 tls connect failed。
+        List<Node> verified = Latency.probeThrough(nodes);
         if (verified.isEmpty()) {
-            ProxyLog.w("没有节点通过握手校验，暂用延迟最低的 " + hostOf(nodes.get(0)));
-            verified.add(nodes.get(0));
-        } else {
-            ProxyLog.i("握手校验通过 " + verified.size() + " 个，首选 "
-                    + hostOf(verified.get(0)) + " " + verified.get(0).latency + "ms");
+            // 一个都没跑通：说明订阅本身或当前网络有问题，别把坏节点塞给上层
+            ProxyLog.w("没有节点通过真实探测（共 " + nodes.size() + " 个候选）");
+            return Collections.emptyList();
         }
+        ProxyLog.i("真实探测通过 " + verified.size() + " 个，首选 "
+                + hostOf(verified.get(0)) + " " + verified.get(0).latency + "ms");
         return verified;
     }
 
@@ -246,9 +238,13 @@ public final class ProxyHost {
         // 1) 直连
         try {
             why.text = "直连";
-            List<Node> n = SubParser.parse(httpGet(url, Proxy.NO_PROXY));
-            if (!n.isEmpty()) return n;
-            why.text = "直连成功但解析出 0 个节点";
+            SubParser.ParseResult r = SubParser.parseDetailed(httpGet(url, Proxy.NO_PROXY));
+            List<Node> n = r.nodes;
+            if (!n.isEmpty()) {
+                logParse(r, "直连");
+                return n;
+            }
+            why.text = "直连成功但解析出 0 个节点（原始 " + r.total + " 条）";
         } catch (Throwable t) {
             why.text = "直连 " + t;
         }
@@ -257,9 +253,10 @@ public final class ProxyHost {
         for (int port : ProxyConfig.BOOTSTRAP_PORTS) {
             try {
                 Proxy p = new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", port));
-                List<Node> n = SubParser.parse(httpGet(url, p));
+                SubParser.ParseResult r = SubParser.parseDetailed(httpGet(url, p));
+                List<Node> n = r.nodes;
                 if (!n.isEmpty()) {
-                    ProxyLog.i("经本地代理 127.0.0.1:" + port + " 拉到订阅");
+                    logParse(r, "经本地代理 127.0.0.1:" + port);
                     return n;
                 }
             } catch (Throwable ignored) {
@@ -267,6 +264,16 @@ public final class ProxyHost {
             }
         }
         return Collections.emptyList();
+    }
+
+    /** 把"拉到几条、丢掉几条"打进日志：节点数不对时能一眼看出是订阅问题还是解析问题。 */
+    private static void logParse(SubParser.ParseResult r, String via) {
+        if (r.dropped > 0) {
+            ProxyLog.w(via + " 拉到 " + r.total + " 条，解析出 " + r.nodes.size()
+                    + " 个节点，丢弃 " + r.dropped + " 条；首个丢弃样例: " + r.firstDropReason);
+        } else {
+            ProxyLog.i(via + " 拉到 " + r.nodes.size() + " 个节点");
+        }
     }
 
     private static String httpGet(String url, Proxy proxy) throws IOException {

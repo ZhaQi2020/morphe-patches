@@ -239,8 +239,15 @@ public class VlessServer {
         SSLSocket ssl;
         InputStream in;
         OutputStream out;
+        private boolean holdsSlot = true;
 
         void closeQuietly() {
+            synchronized (this) {
+                if (holdsSlot) {
+                    holdsSlot = false;
+                    TUNNEL_SLOTS.release();
+                }
+            }
             try {
                 ssl.close();
             } catch (Exception ignored) {
@@ -248,25 +255,37 @@ public class VlessServer {
         }
     }
 
+    /**
+     * 同时在跑的隧道数上限。Cronet 一次会开几十上百条连接，全都压到同一个机场节点上，
+     * 节点侧直接限速甚至丢包，表现就是满屏 connecting timeout。超出的请求在这里排队。
+     */
+    private static final java.util.concurrent.Semaphore TUNNEL_SLOTS =
+            new java.util.concurrent.Semaphore(ProxyConfig.MAX_TUNNELS, true);
+
     private SSLSocket connectTls() throws IOException {
-        SSLSocket ssl = handshake((SSLSocketFactory) SSLSocketFactory.getDefault(), true);
-        if (ssl != null) return ssl;
-        ssl = handshake(Latency.permissive(), false);
-        if (ssl != null) return ssl;
-        throw new IOException("tls connect failed");
+        SSLSocket ssl = openTls(node, 15000);
+        if (ssl == null) throw new IOException("tls connect failed");
+        return ssl;
     }
 
-    private SSLSocket handshake(SSLSocketFactory f, boolean verify) {
+    /**
+     * 建一条到节点的 TLS 连接，只握一次手。
+     *
+     * 旧实现先拿系统工厂校验证书、失败再换宽松工厂重握：机场节点的证书基本都和 SNI 对不上，
+     * 等于每条隧道白做一次 15s 的握手，日志里那一串 "verified handshake failed, will retry
+     * permissive" 就是它。现在统一用带会话缓存的宽松工厂，一次到位。
+     */
+    static SSLSocket openTls(Node n, int timeoutMs) {
         Socket plain = new Socket();
         try {
-            plain.connect(new InetSocketAddress(node.server, node.port), 15000);
+            plain.connect(new InetSocketAddress(n.server, n.port), timeoutMs);
             plain.setTcpNoDelay(true);
-            SSLSocket ssl = (SSLSocket) f.createSocket(plain, node.sni, node.port, true);
+            SSLSocket ssl = (SSLSocket) Latency.sharedFactory().createSocket(plain, n.sni, n.port, true);
             SSLParameters p = ssl.getSSLParameters();
-            p.setServerNames(Collections.singletonList(new SNIHostName(node.sni)));
+            p.setServerNames(Collections.singletonList(new SNIHostName(n.sni)));
             p.setApplicationProtocols(new String[]{"http/1.1"});
             ssl.setSSLParameters(p);
-            ssl.setSoTimeout(15000);
+            ssl.setSoTimeout(timeoutMs);
             ssl.startHandshake();
             return ssl;
         } catch (Exception e) {
@@ -274,7 +293,7 @@ public class VlessServer {
                 plain.close();
             } catch (IOException ignored) {
             }
-            if (verify) ProxyLog.i("verified handshake failed, will retry permissive: " + e);
+            ProxyLog.i("tls handshake failed: " + e);
             return null;
         }
     }
@@ -286,42 +305,74 @@ public class VlessServer {
             return t;
         } catch (Exception e) {
             tunnelFailures++;
+            // 连续失败到阈值就把这个节点临时拉黑，让 ProxyHost 换一个，
+            // 而不是在"两个都不会通"的节点之间反复撞墙。
+            if (tunnelFailures >= ProxyConfig.NODE_BLACKLIST_FAILURES) {
+                Node n = node;
+                if (n != null) VlessProbe.penalize(n);
+            }
             throw e;
         }
     }
 
     private Tunnel openTunnel0(String host, int dport) throws Exception {
+        if (!TUNNEL_SLOTS.tryAcquire(ProxyConfig.SLOT_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+            throw new IOException("隧道并发已满，等待超时");
+        }
+        Tunnel t = null;
+        try {
+            t = openTunnel1(host, dport);
+            return t;
+        } finally {
+            if (t == null) TUNNEL_SLOTS.release();
+        }
+    }
+
+    private Tunnel openTunnel1(String host, int dport) throws Exception {
         SSLSocket ssl = connectTls();
         ssl.setSoTimeout(0);
-        if (node.ws) {
-            wsHandshake(ssl);
-            WsOut out = new WsOut(ssl.getOutputStream(), rnd);
-            WsIn raw = new WsIn(new BufferedInputStream(ssl.getInputStream()), out);
-            out.write(vlessHeader(host, dport));
-            out.flush();
-            Tunnel t = new Tunnel();
-            t.ssl = ssl;
-            t.out = out;
-            t.in = new HeaderSkip(raw);
-            return t;
-        } else {
-            OutputStream out = new BufferedOutputStream(ssl.getOutputStream(), 16384);
-            InputStream in = new BufferedInputStream(ssl.getInputStream(), 16384);
-            out.write(vlessHeader(host, dport));
-            out.flush();
-            Tunnel t = new Tunnel();
-            t.ssl = ssl;
-            t.out = out;
-            t.in = new HeaderSkip(in);
-            return t;
+        try {
+            if (node.ws) {
+                wsHandshake(ssl);
+                WsOut out = new WsOut(ssl.getOutputStream(), rnd);
+                WsIn raw = new WsIn(new BufferedInputStream(ssl.getInputStream()), out);
+                out.write(vlessHeader(host, dport));
+                out.flush();
+                Tunnel t = new Tunnel();
+                t.ssl = ssl;
+                t.out = out;
+                t.in = new HeaderSkip(raw);
+                return t;
+            } else {
+                OutputStream out = new BufferedOutputStream(ssl.getOutputStream(), 16384);
+                InputStream in = new BufferedInputStream(ssl.getInputStream(), 16384);
+                out.write(vlessHeader(host, dport));
+                out.flush();
+                Tunnel t = new Tunnel();
+                t.ssl = ssl;
+                t.out = out;
+                t.in = new HeaderSkip(in);
+                return t;
+            }
+        } catch (Exception e) {
+            // 握手/升级失败要把连接和并发名额都还回去，否则名额会被慢慢漏光
+            try {
+                ssl.close();
+            } catch (IOException ignored) {
+            }
+            throw e;
         }
     }
 
     private void wsHandshake(SSLSocket ssl) throws IOException {
+        wsHandshake(ssl, node);
+    }
+
+    static void wsHandshake(SSLSocket ssl, Node n) throws IOException {
         byte[] key = new byte[16];
-        rnd.nextBytes(key);
-        String req = "GET " + node.path + " HTTP/1.1\r\n"
-                + "Host: " + node.host + "\r\n"
+        new SecureRandom().nextBytes(key);
+        String req = "GET " + n.path + " HTTP/1.1\r\n"
+                + "Host: " + n.host + "\r\n"
                 + "Upgrade: websocket\r\n"
                 + "Connection: Upgrade\r\n"
                 + "Sec-WebSocket-Key: " + Base64.encodeToString(key, Base64.NO_WRAP) + "\r\n"
@@ -339,9 +390,13 @@ public class VlessServer {
     }
 
     private byte[] vlessHeader(String host, int port) {
+        return vlessHeader(node, host, port);
+    }
+
+    static byte[] vlessHeader(Node n, String host, int port) {
         ByteArrayOutputStream b = new ByteArrayOutputStream();
         b.write(0);
-        byte[] id = uuidBytes(node.uuid);
+        byte[] id = uuidBytes(n.uuid);
         b.write(id, 0, id.length);
         b.write(0);
         b.write(1);
