@@ -325,6 +325,9 @@ public final class ProxyHost {
                 return;
             }
 
+            // 回收三分钟没有任何字节读写的隧道，把名额还回来
+            s.closeIdle(ProxyConfig.TUNNEL_IDLE_MS);
+
             // 只统计、只提示，绝不换节点。换出口 IP 会被目标站当成异地登录，
             // 必须由用户自己决定什么时候换。
             int now = s.tunnelFailures;

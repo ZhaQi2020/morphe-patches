@@ -44,6 +44,10 @@ public class VlessServer {
     private ServerSocket server;
     private ExecutorService pool;
 
+    /** 已建立的隧道，用于空闲回收和 stop() 时统一关闭（否则名额会被僵死连接永久占住）。 */
+    private final java.util.Set<Tunnel> tunnels =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<Tunnel, Boolean>());
+
     public volatile long bytesUp, bytesDown;
     public volatile int connections;
     public volatile int tunnelFailures;
@@ -92,8 +96,22 @@ public class VlessServer {
         t.start();
     }
 
+    /** 关掉长时间没有任何字节读写的隧道，把它们占的名额还回来。 */
+    void closeIdle(long idleMs) {
+        long now = System.currentTimeMillis();
+        for (Tunnel t : tunnels) {
+            if (now - t.lastActive > idleMs) t.closeQuietly();
+        }
+    }
+
+    int tunnelCount() {
+        return tunnels.size();
+    }
+
     public void stop() {
         running = false;
+        for (Tunnel t : tunnels) t.closeQuietly();
+        tunnels.clear();
         try {
             if (server != null) server.close();
         } catch (IOException ignored) {
@@ -154,11 +172,20 @@ public class VlessServer {
                 int i = target.lastIndexOf(':');
                 String host = target.substring(0, i);
                 int dport = Integer.parseInt(target.substring(i + 1));
-                Tunnel t = openTunnel(host, dport);
-                connections++;
+
+                // 先把 200 回掉再建链：客户端收到后立刻把 ClientHello 塞过来，我们并行去
+                // TLS + WS 握手，省掉一整段"客户端干等我们握手"的时间。建链失败就断开，
+                // 客户端会自己重试——这比让它等满排队超时再失败要快得多。
                 cout.write("HTTP/1.1 200 Connection established\r\n\r\n".getBytes(ASCII));
                 cout.flush();
-                pump(t, cin, cout, client);
+
+                Tunnel t = openTunnel(host, dport);
+                try {
+                    connections++;
+                    pump(t, cin, cout, client);
+                } finally {
+                    t.closeQuietly();   // pump 正常结束时也会关，这里是兜底，防止名额漏掉
+                }
             } else {
                 URL u = new URL(target);
                 String host = u.getHost();
@@ -171,10 +198,14 @@ public class VlessServer {
                 }
                 sb.append("\r\n");
                 Tunnel t = openTunnel(host, dport);
-                connections++;
-                t.out.write(sb.toString().getBytes(ASCII));
-                t.out.flush();
-                pump(t, cin, cout, client);
+                try {
+                    connections++;
+                    t.out.write(sb.toString().getBytes(ASCII));
+                    t.out.flush();
+                    pump(t, cin, cout, client);
+                } finally {
+                    t.closeQuietly();
+                }
             }
         } catch (Exception e) {
             ProxyLog.w("serve: " + e);
@@ -207,6 +238,7 @@ public class VlessServer {
                     while ((n = cin.read(buf)) > 0) {
                         t.out.write(buf, 0, n);
                         t.out.flush();
+                        t.lastActive = System.currentTimeMillis();
                         bytesUp += n;
                     }
                 } catch (IOException ignored) {
@@ -222,6 +254,7 @@ public class VlessServer {
             while ((n = t.in.read(buf, 0, buf.length)) > 0) {
                 cout.write(buf, 0, n);
                 cout.flush();
+                t.lastActive = System.currentTimeMillis();
                 bytesDown += n;
             }
         } catch (IOException ignored) {
@@ -235,10 +268,11 @@ public class VlessServer {
 
     // ---------------- vless tunnel ----------------
 
-    static class Tunnel {
+    class Tunnel {
         SSLSocket ssl;
         InputStream in;
         OutputStream out;
+        volatile long lastActive = System.currentTimeMillis();
         private boolean holdsSlot = true;
 
         void closeQuietly() {
@@ -248,6 +282,7 @@ public class VlessServer {
                     TUNNEL_SLOTS.release();
                 }
             }
+            tunnels.remove(this);
             try {
                 ssl.close();
             } catch (Exception ignored) {
@@ -260,7 +295,7 @@ public class VlessServer {
      * 节点侧直接限速甚至丢包，表现就是满屏 connecting timeout。超出的请求在这里排队。
      */
     private static final java.util.concurrent.Semaphore TUNNEL_SLOTS =
-            new java.util.concurrent.Semaphore(ProxyConfig.MAX_TUNNELS, true);
+            new java.util.concurrent.Semaphore(ProxyConfig.MAX_TUNNELS, false);
 
     private SSLSocket connectTls() throws IOException {
         SSLSocket ssl = openTls(node, 15000);
@@ -280,6 +315,7 @@ public class VlessServer {
         try {
             plain.connect(new InetSocketAddress(n.server, n.port), timeoutMs);
             plain.setTcpNoDelay(true);
+            plain.setKeepAlive(true);
             SSLSocket ssl = (SSLSocket) Latency.sharedFactory().createSocket(plain, n.sni, n.port, true);
             SSLParameters p = ssl.getSSLParameters();
             p.setServerNames(Collections.singletonList(new SNIHostName(n.sni)));
@@ -298,11 +334,18 @@ public class VlessServer {
         }
     }
 
+    /** 名额已满，属于本地限流，不代表节点有问题。 */
+    static class SlotBusyException extends IOException {
+        SlotBusyException(String m) { super(m); }
+    }
+
     private Tunnel openTunnel(String host, int dport) throws Exception {
         try {
             Tunnel t = openTunnel0(host, dport);
             tunnelFailures = 0;
             return t;
+        } catch (SlotBusyException e) {
+            throw e;                      // 本地排队超时，不能算节点失效
         } catch (Exception e) {
             tunnelFailures++;
             // 连续失败到阈值就把这个节点临时拉黑，让 ProxyHost 换一个，
@@ -317,7 +360,7 @@ public class VlessServer {
 
     private Tunnel openTunnel0(String host, int dport) throws Exception {
         if (!TUNNEL_SLOTS.tryAcquire(ProxyConfig.SLOT_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-            throw new IOException("隧道并发已满，等待超时");
+            throw new SlotBusyException("隧道并发已满，等待超时");
         }
         Tunnel t = null;
         try {
@@ -342,6 +385,7 @@ public class VlessServer {
                 t.ssl = ssl;
                 t.out = out;
                 t.in = new HeaderSkip(raw);
+                tunnels.add(t);
                 return t;
             } else {
                 OutputStream out = new BufferedOutputStream(ssl.getOutputStream(), 16384);
@@ -352,6 +396,7 @@ public class VlessServer {
                 t.ssl = ssl;
                 t.out = out;
                 t.in = new HeaderSkip(in);
+                tunnels.add(t);
                 return t;
             }
         } catch (Exception e) {

@@ -27,10 +27,10 @@ public final class ProxyConfig {
      * 同时在跑的隧道数上限。Cronet 一次会开几十上百条连接，全压到一个机场节点上会被限速，
      * 表现为满屏 connecting timeout。超出的连接排队等待，而不是直接被拒。
      */
-    public static final int MAX_TUNNELS = 32;
+    public static final int MAX_TUNNELS = 128;
 
     /** 隧道名额已满时，单条连接最多排队多久。 */
-    public static final long SLOT_WAIT_MS = 12000L;
+    public static final long SLOT_WAIT_MS = 2500L;
 
     /**
      * 真实可用性探测：经候选节点发一个 HTTP 请求，能拿到 200/204 才算真的能用。
@@ -45,6 +45,12 @@ public final class ProxyConfig {
 
     /** 只有真实探测通过的节点才会被拿去排序；这个数量决定要不要再做一次深度校验。 */
     public static final int PROBE_HTTP_CANDIDATES = 8;
+
+    /**
+     * 隧道空闲多久就回收。SABR 播放期间几乎每 200ms 就有字节流动，三分钟没动静的
+     * 连接基本是客户端已经放弃、但没发 FIN 的僵死连接，留着只会白占名额。
+     */
+    public static final long TUNNEL_IDLE_MS = 180L * 1000L;
 
     /** 连续失败这么多次就临时拉黑该节点，避免在两个坏节点之间来回切。 */
     public static final int NODE_BLACKLIST_FAILURES = 3;
