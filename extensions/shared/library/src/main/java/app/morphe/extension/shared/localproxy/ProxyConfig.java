@@ -30,6 +30,18 @@ public final class ProxyConfig {
     public static final long SLOT_WAIT_MS = 2500L;
 
     /**
+     * 本地同时处理的连接数上限。每条连接要占两条线程（上行转发 + 下行转发），
+     * 所以这个值直接决定线程峰值；超过就当场回 503 掉，绝不允许无限制 new 线程。
+     */
+    public static final int MAX_LOCAL_CONNECTIONS = 120;
+
+    /**
+     * 隧道读超时。超过这么久收不到任何字节，就认定节点侧已经静默断链，
+     * 主动关掉回收名额、线程和 fd。正常播放时 SABR 每 200ms 就有数据，不会误杀。
+     */
+    public static final int TUNNEL_READ_TIMEOUT_MS = 90000;
+
+    /**
      * 真实可用性探测：经候选节点发一个 HTTP 请求，能拿到 200/204 才算真的能用。
      * 只看 TCP 延迟会被"端口开着但转发烂掉"的节点骗到。
      */

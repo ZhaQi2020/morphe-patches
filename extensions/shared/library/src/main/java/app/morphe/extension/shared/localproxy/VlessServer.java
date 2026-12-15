@@ -43,6 +43,7 @@ public class VlessServer {
     private volatile boolean running;
     private ServerSocket server;
     private ExecutorService pool;
+    private volatile Thread acceptThread;
 
     /** 已建立的隧道，用于空闲回收和 stop() 时统一关闭（否则名额会被僵死连接永久占住）。 */
     private final java.util.Set<Tunnel> tunnels =
@@ -71,29 +72,66 @@ public class VlessServer {
     }
 
     public void start() throws IOException {
-        server = new ServerSocket();
-        server.setReuseAddress(true);
-        server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), localPort), 256);
+        ServerSocket ss = new ServerSocket();
+        try {
+            ss.setReuseAddress(true);
+            ss.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), localPort), 256);
+        } catch (IOException e) {
+            // bind 失败也要把半开的 socket 收掉，否则每次重试都会漏一个 fd
+            try {
+                ss.close();
+            } catch (IOException ignored) {
+            }
+            throw e;
+        }
+        server = ss;
         running = true;
-        pool = Executors.newCachedThreadPool();
+
+        // 有上限的线程池：线程数封顶 MAX_LOCAL_CONNECTIONS，空闲 30s 回收（省电）。
+        // 原来用 newCachedThreadPool()，没有上限：YouTube 首屏 / SABR 一次开几十上百条连接，
+        // 线程数瞬间冲顶，创建线程失败时 execute() 抛 RejectedExecutionException 或
+        // OutOfMemoryError；而 accept 线程原来只 catch IOException，会被这个异常直接带走，
+        // ServerSocket 却还挂着 LISTEN —— 表现就是"端口在监听、内核把连接收下来、没人 accept、
+        // 所有请求挂到超时"，即代理假死。
+        pool = new java.util.concurrent.ThreadPoolExecutor(
+                0, ProxyConfig.MAX_LOCAL_CONNECTIONS, 30L, java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.SynchronousQueue<Runnable>());
+
         Thread t = new Thread(new Runnable() {
             public void run() {
                 while (running) {
                     try {
-                        final Socket c = server.accept();
-                        pool.submit(new Runnable() {
-                            public void run() {
-                                serve(c);
-                            }
-                        });
-                    } catch (IOException e) {
+                        final Socket client = server.accept();
+                        try {
+                            pool.execute(new Runnable() {
+                                public void run() {
+                                    serve(client);
+                                }
+                            });
+                        } catch (java.util.concurrent.RejectedExecutionException full) {
+                            // 并发到顶：当场给出结果并关掉，不能让它挂在半空
+                            logEvery("pool-full", 30000L, "本地连接数已达上限，拒绝新连接");
+                            closeQuietly(client);
+                        }
+                    } catch (Throwable e) {
+                        // 必须是 Throwable：线程池拒绝、OOM 或任何 RuntimeException 都不能
+                        // 把 accept 线程打死，否则端口还在监听却永远不再 accept，只能重启 App。
                         if (!running) break;
+                        logEvery("accept-" + e.getClass().getSimpleName(), 30000L, "accept 异常: " + e);
+                        sleepQuietly(100L);   // fd 耗尽时空转会烧 CPU 和电量
                     }
                 }
             }
         }, "accept");
         t.setDaemon(true);
+        acceptThread = t;
         t.start();
+    }
+
+    /** accept 线程是否还活着。ProxyHost 靠它发现"假死"并重建监听。 */
+    boolean isHealthy() {
+        Thread t = acceptThread;
+        return running && t != null && t.isAlive();
     }
 
     /** 关掉长时间没有任何字节读写的隧道，把它们占的名额还回来。 */
@@ -211,10 +249,9 @@ public class VlessServer {
             if (allowLog("serve-" + e.getClass().getSimpleName(), 30000L)) {
                 ProxyLog.w("serve: " + e);
             }
-            try {
-                client.close();
-            } catch (IOException ignored) {
-            }
+        } finally {
+            // 无论走哪条路径都要把 client 收掉，否则 socket 停在 CLOSE_WAIT，fd 只增不减
+            closeQuietly(client);
         }
     }
 
@@ -248,6 +285,7 @@ public class VlessServer {
     }
 
     private void pump(final Tunnel t, InputStream cin, OutputStream cout, Socket client) {
+        t.client = client;   // 隧道持有 client，任何路径回收时一并关闭，避免 CLOSE_WAIT 堆积
         Thread up = new Thread(new Runnable() {
             public void run() {
                 byte[] buf = new byte[16384];
@@ -275,6 +313,10 @@ public class VlessServer {
                 t.lastActive = System.currentTimeMillis();
                 bytesDown += n;
             }
+        } catch (java.net.SocketTimeoutException ste) {
+            // 读超时 = 节点侧已经静默断链（连 FIN 都没有）。以前 soTimeout=0 会永久阻塞，
+            // 一条死连接就能把线程、名额和 fd 全扣住，越用越卡，最后整站假死。
+            logEvery("tunnel-timeout", 60000L, "隧道长时间无数据，回收");
         } catch (IOException ignored) {
         }
         t.closeQuietly();
@@ -288,6 +330,7 @@ public class VlessServer {
 
     class Tunnel {
         SSLSocket ssl;
+        Socket client;
         InputStream in;
         OutputStream out;
         volatile long lastActive = System.currentTimeMillis();
@@ -305,6 +348,9 @@ public class VlessServer {
                 ssl.close();
             } catch (Exception ignored) {
             }
+            // 以前这里只关 ssl，client 交给 pump 关；pump 一旦卡住，client 就永远停在
+            // CLOSE_WAIT 占着 fd。现在回收隧道必须连带关掉客户端连接。
+            VlessServer.closeQuietly(client);
         }
     }
 
@@ -389,7 +435,7 @@ public class VlessServer {
 
     private Tunnel openTunnel1(String host, int dport) throws Exception {
         SSLSocket ssl = connectTls();
-        ssl.setSoTimeout(0);
+        ssl.setSoTimeout(ProxyConfig.TUNNEL_READ_TIMEOUT_MS);
         try {
             if (node.ws) {
                 wsHandshake(ssl);
@@ -699,6 +745,22 @@ public class VlessServer {
         public int read(byte[] b, int off, int len) throws IOException {
             ensure();
             return in.read(b, off, len);
+        }
+    }
+
+    static void closeQuietly(Socket s) {
+        if (s == null) return;
+        try {
+            s.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
         }
     }
 

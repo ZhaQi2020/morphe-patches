@@ -56,6 +56,8 @@ public final class ProxyHost {
     private static volatile String bindError = "";
     private static volatile boolean probing;
     private static volatile String lastAction = "";
+    /** 节点是否已经挂到当前监听上。start() 会同步挂一次，避免首屏撞上 node==null 的 503。 */
+    private static volatile boolean nodeRestored;
 
     // ---------------------------------------------------------------- 启动
 
@@ -78,6 +80,15 @@ public final class ProxyHost {
                 VlessServer s = bindWithRetry(1);
                 if (s != null) {
                     server = s;
+                    // 端口一就绪就把缓存节点同步挂上：否则 Cronet 在注入点之后立刻发首屏
+                    // 请求，会撞上 node==null 拿到 503，YouTube 一次失败就停在骨架不重试。
+                    // 这里只读缓存，绝不发起网络请求，避免把注入点卡住。
+                    try {
+                        restoreNodeSync(s);
+                        nodeRestored = true;
+                    } catch (Throwable t) {
+                        ProxyLog.w("启动恢复节点失败: " + t);
+                    }
                 } else {
                     ProxyLog.w("同步绑定失败，交给后台线程继续重试");
                 }
@@ -238,12 +249,11 @@ public final class ProxyHost {
             return;
         }
 
-        boolean restored = false;
         while (true) {
             try {
                 if (!enabled()) {
                     ProxyLog.i("内置代理已在设置里关闭，等待重新开启");
-                    restored = false;
+                    nodeRestored = false;
                     idleSleep(15000L);
                     continue;
                 }
@@ -259,12 +269,12 @@ public final class ProxyHost {
                         continue;
                     }
                     server = s;
-                    restoreNode(s);
-                    restored = true;
-                } else if (!restored) {
+                    nodeRestored = false;
+                }
+                if (!nodeRestored) {
                     // start() 已经把端口占好了，这里只补一次节点恢复
                     restoreNode(s);
-                    restored = true;
+                    nodeRestored = true;
                 }
 
                 monitor(s);
@@ -273,6 +283,37 @@ public final class ProxyHost {
                 ProxyLog.w("代理运行异常，5s 后重启: " + t);
                 closeServer();
                 sleep(5000L);
+            }
+        }
+    }
+
+    /**
+     * 只把缓存里的节点挂到监听上，绝不发起网络请求。
+     * 注入点是同步调用的，这里一旦去拉订阅就会把 App 启动卡住。
+     */
+    private static void restoreNodeSync(VlessServer s) {
+        List<Node> cached = NodeStore.load();
+        Node pick = null;
+        synchronized (LOCK) {
+            if (nodeList.isEmpty()) nodeList = cached;
+            lockedKey = lockedKeyFromSettings();
+
+            if (current != null) {
+                pick = current;
+            } else if (!lockedKey.isEmpty()) {
+                pick = findByKey(cached, lockedKey);
+            }
+            if (pick == null) pick = NodeStore.lastBest(cached);
+            if (pick == null && !cached.isEmpty()) pick = fastest(cached);
+
+            if (pick != null) {
+                s.setNode(pick);
+                current = pick;
+                if (lockedKey.isEmpty()) {
+                    lockedKey = key(pick);
+                    saveLocked(lockedKey);
+                }
+                ProxyLog.i("启动即挂节点 " + hostOf(pick));
             }
         }
     }
@@ -321,6 +362,14 @@ public final class ProxyHost {
 
             if (!enabled()) {
                 ProxyLog.i("内置代理已关闭，停止监听");
+                closeServer();
+                return;
+            }
+
+            // 监听线程没了（accept 被异常带走、fd 耗尽等）就自己重建，别等用户杀进程重开。
+            if (!s.isHealthy()) {
+                ProxyLog.w("监听线程已停止，自动重建代理");
+                lastAction = "监听线程异常，正在自动重建代理";
                 closeServer();
                 return;
             }
@@ -555,6 +604,7 @@ public final class ProxyHost {
         VlessServer s = server;
         server = null;
         boundPort = -1;
+        nodeRestored = false;
         if (s != null) {
             try {
                 s.stop();
