@@ -317,7 +317,7 @@ public final class ProxyHost {
         long windowStart = 0L;
 
         while (true) {
-            sleep(5000L);
+            sleep(10000L);
 
             if (!enabled()) {
                 ProxyLog.i("内置代理已关闭，停止监听");
@@ -421,7 +421,6 @@ public final class ProxyHost {
 
     /** TCP 测速 + 真实探测，结果写回同一批 Node（含 passed 标记），并按可用优先排序。 */
     private static void probeList(List<Node> nodes) {
-        VlessProbe.resetBlacklist(); // 每次测速都从干净状态开始
         Latency.probeAll(nodes);
         sortByLatency(nodes);
 

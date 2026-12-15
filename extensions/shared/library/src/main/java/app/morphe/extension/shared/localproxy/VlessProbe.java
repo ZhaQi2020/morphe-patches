@@ -16,42 +16,11 @@ import javax.net.ssl.SSLSocket;
  */
 public final class VlessProbe {
 
-    /** 探测失败的节点按 server:port 记在这里，短时间内不再优先选。 */
-    private static final ConcurrentHashMap<String, Long> BLACKLIST = new ConcurrentHashMap<>();
-
     private VlessProbe() {
     }
 
     static String key(Node n) {
         return n.server + ":" + n.port;
-    }
-
-    static boolean blacklisted(Node n) {
-        Long until = BLACKLIST.get(key(n));
-        if (until == null) return false;
-        if (System.currentTimeMillis() > until) {
-            BLACKLIST.remove(key(n));
-            return false;
-        }
-        return true;
-    }
-
-    static void penalize(Node n) {
-        String k = key(n);
-        Long until = BLACKLIST.get(k);
-        long now = System.currentTimeMillis();
-        if (until == null || until < now) {
-            BLACKLIST.put(k, now + ProxyConfig.NODE_BLACKLIST_MS);
-        }
-    }
-
-    static void clear(Node n) {
-        BLACKLIST.remove(key(n));
-    }
-
-    /** 手动测速时清空：用户就是想知道"现在到底哪些能用"，拿旧黑名单挡住没有意义。 */
-    static void resetBlacklist() {
-        BLACKLIST.clear();
     }
 
     /**
@@ -62,10 +31,7 @@ public final class VlessProbe {
         long t0 = System.nanoTime();
         try {
             ssl = VlessServer.openTls(n, timeoutMs);
-            if (ssl == null) {
-                penalize(n);
-                return -1;
-            }
+            if (ssl == null) return -1;
 
             InputStream in;
             java.io.OutputStream out;
@@ -94,21 +60,15 @@ public final class VlessProbe {
             ssl.setSoTimeout(timeoutMs);
             InputStream body = new VlessServer.HeaderSkip(in);
             String status = VlessServer.readLine(body);
-            if (status == null) {
-                penalize(n);
-                return -1;
-            }
+            if (status == null) return -1;
             boolean ok = status.contains(" 200") || status.contains(" 204");
             if (!ok) {
                 ProxyLog.w("探测 " + key(n) + " 返回 " + status.trim());
-                penalize(n);
                 return -1;
             }
-            clear(n);
             return (int) ((System.nanoTime() - t0) / 1000000L);
         } catch (Exception e) {
             ProxyLog.i("探测 " + key(n) + " 失败: " + e);
-            penalize(n);
             return -1;
         } finally {
             try {

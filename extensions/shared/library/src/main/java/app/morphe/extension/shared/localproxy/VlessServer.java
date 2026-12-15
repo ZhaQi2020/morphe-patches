@@ -208,7 +208,9 @@ public class VlessServer {
                 }
             }
         } catch (Exception e) {
-            ProxyLog.w("serve: " + e);
+            if (allowLog("serve-" + e.getClass().getSimpleName(), 30000L)) {
+                ProxyLog.w("serve: " + e);
+            }
             try {
                 client.close();
             } catch (IOException ignored) {
@@ -224,6 +226,22 @@ public class VlessServer {
 
     private static final java.util.concurrent.ConcurrentHashMap<String, Boolean> LOGGED =
             new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> LOG_GATE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 同一类消息在窗口内只打一条：连不上节点时每条连接都会失败，逐条打印纯属浪费。 */
+    static boolean allowLog(String key, long windowMs) {
+        long now = System.currentTimeMillis();
+        Long last = LOG_GATE.get(key);
+        if (last != null && now - last < windowMs) return false;
+        LOG_GATE.put(key, now);
+        return true;
+    }
+
+    private static void logEvery(String key, long windowMs, String message) {
+        if (allowLog(key, windowMs)) ProxyLog.w(message);
+    }
 
     private static void logOnce(String key, String message) {
         if (LOGGED.putIfAbsent(key, Boolean.TRUE) == null) ProxyLog.w(message);
@@ -329,7 +347,9 @@ public class VlessServer {
                 plain.close();
             } catch (IOException ignored) {
             }
-            ProxyLog.i("tls handshake failed: " + e);
+            if (allowLog("tls-" + n.server + ":" + n.port, 30000L)) {
+                ProxyLog.w("tls handshake failed: " + e);
+            }
             return null;
         }
     }
@@ -350,10 +370,6 @@ public class VlessServer {
             tunnelFailures++;
             // 连续失败到阈值就把这个节点临时拉黑，让 ProxyHost 换一个，
             // 而不是在"两个都不会通"的节点之间反复撞墙。
-            if (tunnelFailures >= ProxyConfig.NODE_BLACKLIST_FAILURES) {
-                Node n = node;
-                if (n != null) VlessProbe.penalize(n);
-            }
             throw e;
         }
     }
@@ -413,9 +429,12 @@ public class VlessServer {
         wsHandshake(ssl, node);
     }
 
+    /** 全局共用一个 SecureRandom：每次握手 new 一个会重复初始化 DRBG，白白吃 CPU。 */
+    private static final SecureRandom RNG = new SecureRandom();
+
     static void wsHandshake(SSLSocket ssl, Node n) throws IOException {
         byte[] key = new byte[16];
-        new SecureRandom().nextBytes(key);
+        RNG.nextBytes(key);
         String req = "GET " + n.path + " HTTP/1.1\r\n"
                 + "Host: " + n.host + "\r\n"
                 + "Upgrade: websocket\r\n"
@@ -447,7 +466,7 @@ public class VlessServer {
         b.write(1);
         b.write((port >> 8) & 0xff);
         b.write(port & 0xff);
-        if (host.matches("^\\d{1,3}(\\.\\d{1,3}){3}$")) {
+        if (isIpv4(host)) {
             b.write(1);
             for (String seg : host.split("\\.")) b.write(Integer.parseInt(seg));
         } else if (host.contains(":")) {
@@ -470,6 +489,26 @@ public class VlessServer {
         return b.toByteArray();
     }
 
+    /** 手写判断，避免每条隧道都编译一次正则。 */
+    private static boolean isIpv4(String h) {
+        int dots = 0, n = 0, val = 0;
+        for (int i = 0; i < h.length(); i++) {
+            char c = h.charAt(i);
+            if (c == '.') {
+                if (n == 0 || n > 3 || val > 255) return false;
+                dots++;
+                n = 0;
+                val = 0;
+            } else if (c >= '0' && c <= '9') {
+                val = val * 10 + (c - '0');
+                n++;
+            } else {
+                return false;
+            }
+        }
+        return dots == 3 && n > 0 && n <= 3 && val <= 255;
+    }
+
     private static byte[] uuidBytes(String uuid) {
         String s = uuid.replace("-", "");
         byte[] out = new byte[16];
@@ -482,8 +521,12 @@ public class VlessServer {
     // ---------------- websocket framing ----------------
 
     static class WsOut extends OutputStream {
+        private static final int BUF = 16384;
+
         private final OutputStream out;
         private final SecureRandom rnd;
+        private final byte[] hdr = new byte[14];
+        private final byte[] buf = new byte[BUF];
 
         WsOut(OutputStream out, SecureRandom rnd) {
             this.out = out;
@@ -494,34 +537,67 @@ public class VlessServer {
             write(new byte[]{(byte) b}, 0, 1);
         }
 
+        /**
+         * 一次构造帧头，数据边掩码边写，不再像以前那样先整体拷贝到临时数组、
+         * 再拷贝到掩码数组——大流量下这是成倍的 GC 和内存带宽。
+         */
         public synchronized void write(byte[] p, int off, int len) throws IOException {
             if (len <= 0) return;
-            byte[] t = new byte[len];
-            System.arraycopy(p, off, t, 0, len);
-            writeFrame(0x82, t);
-        }
-
-        synchronized void writeFrame(int opcode, byte[] p) throws IOException {
-            ByteArrayOutputStream h = new ByteArrayOutputStream();
-            h.write(0x80 | opcode);
-            int len = p.length;
+            int h = 0;
+            hdr[h++] = (byte) 0x82;
             if (len < 126) {
-                h.write(0x80 | len);
+                hdr[h++] = (byte) (0x80 | len);
             } else if (len < 65536) {
-                h.write(0x80 | 126);
-                h.write((len >> 8) & 0xff);
-                h.write(len & 0xff);
+                hdr[h++] = (byte) (0x80 | 126);
+                hdr[h++] = (byte) (len >> 8);
+                hdr[h++] = (byte) len;
             } else {
-                h.write(0x80 | 127);
-                for (int i = 7; i >= 0; i--) h.write((int) (((long) len >> (8 * i)) & 0xff));
+                hdr[h++] = (byte) (0x80 | 127);
+                for (int i = 7; i >= 0; i--) hdr[h++] = (byte) (((long) len >> (8 * i)) & 0xff);
             }
             byte[] mask = new byte[4];
             rnd.nextBytes(mask);
-            h.write(mask, 0, 4);
-            out.write(h.toByteArray());
-            byte[] buf = new byte[len];
-            for (int i = 0; i < len; i++) buf[i] = (byte) (p[i] ^ mask[i & 3]);
-            out.write(buf);
+            hdr[h++] = mask[0];
+            hdr[h++] = mask[1];
+            hdr[h++] = mask[2];
+            hdr[h++] = mask[3];
+            out.write(hdr, 0, h);
+
+            for (int i = 0; i < len; ) {
+                int n = Math.min(len - i, BUF);
+                for (int j = 0; j < n; j++) {
+                    buf[j] = (byte) (p[off + i + j] ^ mask[(i + j) & 3]);
+                }
+                out.write(buf, 0, n);
+                i += n;
+            }
+        }
+
+        /** 控制帧（pong/close），payload 很小，直接掩码后写出。 */
+        synchronized void writeFrame(int opcode, byte[] p) throws IOException {
+            int len = p.length;
+            int h = 0;
+            hdr[h++] = (byte) (0x80 | opcode);
+            if (len < 126) {
+                hdr[h++] = (byte) (0x80 | len);
+            } else if (len < 65536) {
+                hdr[h++] = (byte) (0x80 | 126);
+                hdr[h++] = (byte) (len >> 8);
+                hdr[h++] = (byte) len;
+            } else {
+                hdr[h++] = (byte) (0x80 | 127);
+                for (int i = 7; i >= 0; i--) hdr[h++] = (byte) (((long) len >> (8 * i)) & 0xff);
+            }
+            byte[] mask = new byte[4];
+            rnd.nextBytes(mask);
+            hdr[h++] = mask[0];
+            hdr[h++] = mask[1];
+            hdr[h++] = mask[2];
+            hdr[h++] = mask[3];
+            out.write(hdr, 0, h);
+            byte[] t = new byte[len];
+            for (int i = 0; i < len; i++) t[i] = (byte) (p[i] ^ mask[i & 3]);
+            out.write(t);
         }
 
         public synchronized void flush() throws IOException {

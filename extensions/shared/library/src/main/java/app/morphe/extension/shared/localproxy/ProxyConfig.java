@@ -17,9 +17,6 @@ public final class ProxyConfig {
     /** 本地 HTTP 代理端口，需与 Network proxy 补丁里填的端口一致。 */
     public static final int PORT = 7890;
 
-    /** 重新拉取订阅并测速的间隔。 */
-    public static final long REFRESH_MS = 30L * 60L * 1000L;
-
     /** 单个节点测速超时。 */
     public static final int PROBE_TIMEOUT_MS = 6000;
 
@@ -51,12 +48,6 @@ public final class ProxyConfig {
      * 连接基本是客户端已经放弃、但没发 FIN 的僵死连接，留着只会白占名额。
      */
     public static final long TUNNEL_IDLE_MS = 180L * 1000L;
-
-    /** 连续失败这么多次就临时拉黑该节点，避免在两个坏节点之间来回切。 */
-    public static final int NODE_BLACKLIST_FAILURES = 3;
-
-    /** 拉黑时长。过一段时间再给它机会。 */
-    public static final long NODE_BLACKLIST_MS = 5L * 60L * 1000L;
 
     /**
      * 直连拉订阅失败时，依次尝试通过这些本地端口拉，用来借 NekoBox 等已有工具的混合端口。

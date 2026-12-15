@@ -222,7 +222,7 @@ public class Latency {
 
         List<Node> pool = new ArrayList<>();
         for (Node n : nodes) {
-            if (n.latency > 0 && !VlessProbe.blacklisted(n)) pool.add(n);
+            if (n.latency > 0) pool.add(n);
         }
         if (pool.isEmpty()) return pool;
 
