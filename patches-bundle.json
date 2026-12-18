@@ -1,8 +1,8 @@
 {
-  "created_at": "2026-12-18T05:52:54",
-  "description": "## LP Patches 2.6.25\n\n* 上游 MorpheApp/morphe-patches @ `38d767448`\n* 基于上游版本 `2.6.0`\n* 内置补丁：`Local proxy host`（进程内 VLESS 客户端 + 本地 HTTP 代理，YouTube 与 YouTube Music 均可用）\n\n首次打开 YouTube 或 YouTube Music 会弹框要求填写订阅链接，不再内置任何地址。",
-  "download_url": "https://github.com/ZhaQi2020/morphe-patches/releases/download/lp-latest/patches-2.6.25-lp.mpp",
+  "created_at": "2026-12-18T12:58:13",
+  "description": "## LP Patches 2.6.27\n\n* 上游 MorpheApp/morphe-patches @ `38d76744`\n* 基于上游版本 `2.6.0`\n* 内置代理已从 App 侧移除：代理改由 LP microG 提供，监听 `127.0.0.1:12310`\n* MicroG 内「内置代理」可填订阅链接、选节点、设置节点更新周期与健康检查周期，节点不可用时自动切换\n\n使用方式：MicroG 中填好订阅并选节点后，在 YouTube / YouTube Music 原版 Network proxy 里填 `127.0.0.1` 和 `12310`。",
+  "download_url": "https://github.com/ZhaQi2020/morphe-patches/releases/download/lp-latest/patches-2.6.27-lp.mpp",
   "signature_download_url": "",
-  "version": "2.6.25",
+  "version": "2.6.27",
   "public_key": "cWx6ogGQTpuVV4G7vXQmzoSVKjX9yAuw486kKMIo++0="
 }

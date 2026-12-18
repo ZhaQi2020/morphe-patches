@@ -106,16 +106,17 @@ def sign_bundle(path):
         for module in ("music", "youtube", "shared"):
             if f"extensions/{module}.mpe" not in names:
                 raise SystemExit(f"产物缺少 extensions/{module}.mpe")
-        if b"Local proxy host" not in archive.read("classes.dex"):
-            raise SystemExit("classes.dex 中没有 Local proxy host 补丁")
-        # 代理实现在 shared.mpe 里，YouTube 与 YouTube Music 共用同一份
-        if b"ProxySetupPrompt" not in archive.read("extensions/shared.mpe"):
-            raise SystemExit("shared.mpe 中没有首启订阅弹窗实现")
-        if b"YouTubeProxyBridge" not in archive.read("extensions/youtube.mpe"):
-            raise SystemExit("youtube.mpe 中没有 YouTube 侧代理入口")
+        # 内置代理已整体迁到 microG（127.0.0.1:12310），App 侧必须干净：
+        # 补丁、桥接类、首启弹窗都不该再被打进包里，否则用户会看到两套入口。
+        if b"Local proxy host" in archive.read("classes.dex"):
+            raise SystemExit("classes.dex 里仍残留 Local proxy host 补丁")
+        if b"ProxySetupPrompt" in archive.read("extensions/shared.mpe"):
+            raise SystemExit("shared.mpe 里仍残留首启订阅弹窗实现")
+        if b"ProxyBridge" in archive.read("extensions/youtube.mpe") or b"ProxyBridge" in archive.read("extensions/music.mpe"):
+            raise SystemExit("youtube/music.mpe 里仍残留代理桥接类")
         if archive.testzip() is not None:
             raise SystemExit("签名后的 ZIP 完整性校验失败")
-    print("产物自检通过：classes.dex、Local proxy host、shared.mpe 代理实现、youtube.mpe 入口均存在")
+    print("产物自检通过：classes.dex 完整且 App 侧已无内置代理残留")
     return public_key
 
 
@@ -165,9 +166,10 @@ def main():
         "",
         sync_line,
         f"* 基于上游版本 `{upstream_version}`",
-        "* 内置补丁：`Local proxy host`（进程内 VLESS 客户端 + 本地 HTTP 代理，YouTube 与 YouTube Music 均可用）",
+        "* 内置代理已从 App 侧移除：代理改由 LP microG 提供，监听 `127.0.0.1:12310`",
+        "* MicroG 内「内置代理」可填订阅链接、选节点、设置节点更新周期与健康检查周期，节点不可用时自动切换",
         "",
-        "首次打开 YouTube 或 YouTube Music 会弹框要求填写订阅链接，不再内置任何地址。",
+        "使用方式：MicroG 中填好订阅并选节点后，在 YouTube / YouTube Music 原版 Network proxy 里填 `127.0.0.1` 和 `12310`。",
     ])
 
     bundle = {
@@ -202,9 +204,9 @@ def main():
     names = patch_names()
     if names:
         has_proxy = any("Local proxy host" in n for n in names)
-        print(f"补丁总数 {len(names)}，内置代理补丁存在：{has_proxy}")
-        if not has_proxy:
-            print("::warning::补丁清单里没有 Local proxy host，检查补丁是否被打包")
+        print(f"补丁总数 {len(names)}，内置代理补丁残留：{has_proxy}")
+        if has_proxy:
+            print("::warning::补丁清单里仍有 Local proxy host（可能是 build/libs 下的旧产物），请确认 classes.dex 自检已通过")
 
     print(json.dumps(bundle, ensure_ascii=False, indent=2))
 

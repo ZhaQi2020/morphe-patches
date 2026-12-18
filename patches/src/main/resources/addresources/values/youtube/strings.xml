@@ -2918,18 +2918,4 @@ Tap here to open OpenRouter.ai"</string>
     <string name="morphe_youtube_builtin_search_history_title">Search history</string>
     <string name="morphe_youtube_builtin_search_history_path">Settings > History &amp; privacy > Pause / Clear search history</string>
     <string name="morphe_youtube_builtin_search_history_does">Pauses or clears your search history.</string>
-    <string name="morphe_local_proxy_screen_title">Built-in proxy</string>
-    <string name="morphe_local_proxy_screen_summary">VLESS (WS/TLS) proxy hosted by microG on 127.0.0.1:12310</string>
-    <string name="morphe_local_proxy_enabled_title">Enable built-in proxy</string>
-    <string name="morphe_local_proxy_auto_refresh_24h_title">Auto-refresh subscription every 24 hours</string>
-    <string name="morphe_local_proxy_auto_refresh_24h_summary">Fetches the subscription and re-measures once every 24 hours. Only the node list is updated; the locked node is kept as long as it is still in the subscription</string>
-    <string name="morphe_local_proxy_enabled_summary">Served by microG on 127.0.0.1:12310. Point the Network proxy patch at 127.0.0.1 and 12310</string>
-    <string name="morphe_local_proxy_sub_url_title">Subscription URL</string>
-    <string name="morphe_local_proxy_sub_url_summary">base64 or plain-text VLESS subscription. Leave empty to use the URL baked into the patch</string>
-    <string name="morphe_local_proxy_port_title">Local port</string>
-    <string name="morphe_local_proxy_port_summary">Must match the port set in Network proxy, and take effect after restarting the app. Avoid common ports such as 7890 or 1080 that other proxy apps usually occupy</string>
-    <string name="morphe_local_proxy_status_title">Status</string>
-    <string name="morphe_local_proxy_status_summary">Current node. Tap to fetch the subscription and re-measure</string>
-    <string name="morphe_local_proxy_nodes_title">Choose node</string>
-    <string name="morphe_local_proxy_nodes_summary">Pick the node to lock onto. Without a manual pick the fastest probed node is locked once</string>
 </resources>

@@ -20,12 +20,6 @@ import app.morphe.patches.youtube.misc.settings.settingsPatch
 import app.morphe.patches.youtube.shared.Constants.COMPATIBILITY_YOUTUBE
 import app.morphe.patches.youtube.shared.YouTubeActivityOnCreateFingerprint
 
-private const val LOCAL_PROXY_BRIDGE_CLASS =
-    "Lapp/morphe/extension/youtube/patches/localproxy/YouTubeProxyBridge;"
-
-private const val PROMPT_CLASS =
-    "Lapp/morphe/extension/shared/localproxy/ProxySetupPrompt;"
-
 val networkProxyPatch = baseNetworkProxyPatch(
     preferenceScreen = PreferenceScreen.MISC,
     targetUsesProxyListInt = {
@@ -48,6 +42,8 @@ val networkProxyPatch = baseNetworkProxyPatch(
         compatibleWith(COMPATIBILITY_YOUTUBE)
     },
     executeBlock = {
+        // 内置代理已整体迁到 microG（127.0.0.1:12310），App 侧只保留本补丁自带的
+        // Network proxy 设置，由用户手动填 host/port，这里不再注入任何代理启动代码。
         arrayOf(
             YouTubeApplicationInitFingerprint,
             YouTubeActivityOnCreateFingerprint
@@ -56,19 +52,6 @@ val networkProxyPatch = baseNetworkProxyPatch(
                 0,
                 "invoke-static { }, $EXTENSION_CLASS->initialize()V"
             )
-            // Network proxy 一开就同时拉起内置代理，避免漏勾 Local proxy host 后端口无人监听。
-            // start() 自身幂等，与 Local proxy host 同时启用也只会启动一次。
-            fingerprint.method.addInstruction(
-                1,
-                "invoke-static { }, $LOCAL_PROXY_BRIDGE_CLASS->start()V"
-            )
         }
-
-        // 订阅引导只挂在 Activity onCreate：Application init 阶段还没有 Activity，
-        // 挂在那里会白白耗尽重试次数，导致真正该弹的时候反而不弹。
-        YouTubeActivityOnCreateFingerprint.method.addInstruction(
-            2,
-            "invoke-static { }, $PROMPT_CLASS->promptIfNeeded()V"
-        )
     }
 )
