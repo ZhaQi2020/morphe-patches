@@ -26,8 +26,8 @@ private const val PROMPT_CLASS =
 
 val localProxyHostPatch = patch(
     name = "Local proxy host",
-    description = "Runs a built-in VLESS (WS/TLS) client on 127.0.0.1 and keeps it on the fastest node of " +
-            "a subscription. Set the Network proxy patch to 127.0.0.1 with the same port to use it.",
+    description = "Settings page for the built-in VLESS (WS/TLS) proxy hosted by microG on 127.0.0.1:12310 " +
+            "(LP microG required). Point the Network proxy patch at 127.0.0.1:12310 to use it.",
     default = false
 ) {
     compatibleWith(COMPATIBILITY_YOUTUBE_MUSIC)
@@ -46,11 +46,6 @@ val localProxyHostPatch = patch(
             TextPreference(
                 key = "morphe_local_proxy_sub_url",
                 inputType = InputType.TEXT_MULTI_LINE,
-                tag = "app.morphe.extension.shared.settings.preference.ResettableEditTextPreference"
-            ),
-            TextPreference(
-                key = "morphe_local_proxy_port",
-                inputType = InputType.NUMBER,
                 tag = "app.morphe.extension.shared.settings.preference.ResettableEditTextPreference"
             ),
             NonInteractivePreference(

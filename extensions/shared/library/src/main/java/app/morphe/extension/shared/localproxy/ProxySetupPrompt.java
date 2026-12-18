@@ -114,9 +114,9 @@ public final class ProxySetupPrompt {
 
         new CustomDialog.Builder(activity)
                 .setTitle("填写订阅链接")
-                .setMessage("内置代理需要一个机场订阅才能工作。\n\n"
-                        + "粘贴订阅地址后保存，App 会立刻拉取节点、测速并选最快的那个。"
-                        + "之后可以在 设置 → Morphe → 内置代理 里随时修改。")
+                .setMessage("内置代理（由 microG 提供，监听 127.0.0.1:12310）需要一个机场订阅才能工作。\n\n"
+                        + "粘贴订阅地址后保存，microG 会立刻拉取节点、测速并选最快的那个。"
+                        + "之后可以在 设置 → 应用 → 内置代理 里随时修改。")
                 .setEditText(input)
                 .setOkButton("保存", new Runnable() {
                     @Override
@@ -128,8 +128,7 @@ public final class ProxySetupPrompt {
                             return;
                         }
                         LocalProxySettings.SUB_URL.save(value);
-                        ProxyLog.i("订阅已保存（长度 " + value.length() + "），开始拉取节点");
-                        ProxyHost.refreshNow();
+                        ProxyLog.i("订阅已保存（长度 " + value.length() + "），microG 开始拉取节点");
                     }
                 })
                 .setCancelButton(new Runnable() {

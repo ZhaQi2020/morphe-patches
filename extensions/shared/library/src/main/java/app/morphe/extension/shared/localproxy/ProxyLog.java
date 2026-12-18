@@ -1,21 +1,17 @@
 package app.morphe.extension.shared.localproxy;
 
-import app.morphe.extension.shared.Logger;
+import android.util.Log;
 
-/**
- * 走 Morphe 自己的 Logger，消息会进入设置里的“调试日志”导出；
- * 直接用 android.util.Log 的话，只能在 adb logcat 里看到，用户导出的日志会一行都没有。
- */
+/** 设置页侧日志。实际代理在 microG 里跑，它的日志 tag 同样是 MPProxy。 */
 public final class ProxyLog {
-    private static final String PREFIX = "MPProxy: ";
+    private static final String TAG = "MPProxy";
 
     public static void i(final String message) {
-        Logger.printInfo(() -> PREFIX + message);
+        Log.i(TAG, message);
     }
 
-    /** 注意：不要用 Logger.printException，它会弹 toast，代理重试时会把屏幕刷满。 */
     public static void w(final String message) {
-        Logger.printInfo(() -> PREFIX + message);
+        Log.w(TAG, message);
     }
 
     private ProxyLog() {

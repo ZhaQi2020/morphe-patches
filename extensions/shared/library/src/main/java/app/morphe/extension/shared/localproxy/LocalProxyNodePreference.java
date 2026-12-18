@@ -1,24 +1,25 @@
 package app.morphe.extension.shared.localproxy;
 
 import android.content.Context;
+import android.os.Bundle;
 import android.preference.Preference;
 import android.util.AttributeSet;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import java.util.List;
+import java.util.ArrayList;
 
 import app.morphe.extension.shared.ui.CustomDialog;
 
 /**
- * 「选择节点」：列出测速结果，点一行就锁定该节点。
+ * 「选择节点」：列出 microG 内置代理测速得到的节点，点一行就锁定该节点。
  *
- * 底部两个动作刻意分开：
- *   拉取订阅 = 从订阅地址重新解析节点（会顺带测速，否则列表全是"未测"没法选）
+ * 两个动作分开：
+ *   拉取订阅 = 从订阅地址重新解析节点（会顺带测速）
  *   测速     = 只对现有列表重新测，不碰订阅地址
  *
- * 这里所有网络动作都在后台线程跑，UI 只轮询 ProxyHost.isBusy() 刷新文字，避免卡住设置页。
+ * 实际工作在 microG 进程里跑，这里只通过 ContentProvider 读状态、轮询忙碌标记。
  */
 @SuppressWarnings({"unused", "deprecation"})
 public class LocalProxyNodePreference extends Preference {
@@ -72,22 +73,16 @@ public class LocalProxyNodePreference extends Preference {
 
         fetchButton.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                ProxyHost.fetchSubscriptionAsync(new Runnable() {
-                    public void run() {
-                        render();
-                    }
-                });
+                LocalProxyClient.refresh();
+                render();
                 poll();
             }
         });
 
         probeButton.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                ProxyHost.probeAsync(new Runnable() {
-                    public void run() {
-                        render();
-                    }
-                });
+                LocalProxyClient.probe();
+                render();
                 poll();
             }
         });
@@ -120,17 +115,21 @@ public class LocalProxyNodePreference extends Preference {
 
     /** 只刷新顶部状态文字；操作还在跑就继续轮询。 */
     private void poll() {
-        if (statusView == null) return;
-        if (!open) return;
+        if (statusView == null || !open) return;
         if (statusView.getWindowToken() == null) { // 对话框已被返回键或点外部关掉
             open = false;
             return;
         }
 
-        String action = ProxyHost.lastAction();
-        statusView.setText(action == null || action.isEmpty() ? "正在处理…" : action);
-
-        boolean busy = ProxyHost.isBusy();
+        Bundle st = LocalProxyClient.state();
+        if (st == null) {
+            statusView.setText("无法连接 microG 内置代理，请确认已安装 LP 版 microG");
+            fetchButton.setEnabled(true);
+            probeButton.setEnabled(true);
+            return;
+        }
+        statusView.setText(st.getString("status", ""));
+        boolean busy = st.getBoolean("busy", false);
         fetchButton.setEnabled(!busy);
         probeButton.setEnabled(!busy);
 
@@ -146,20 +145,24 @@ public class LocalProxyNodePreference extends Preference {
     private void render() {
         if (listView == null) return;
 
-        String action = ProxyHost.lastAction();
-        statusView.setText(action == null || action.isEmpty()
-                ? "点一行即锁定该节点；锁定后不会再自动更换"
-                : action);
+        Bundle st = LocalProxyClient.state();
+        listView.removeAllViews();
+        if (st == null) {
+            statusView.setText("无法连接 microG 内置代理，请确认已安装 LP 版 microG");
+            return;
+        }
 
-        boolean busy = ProxyHost.isBusy();
+        statusView.setText(st.getString("status", ""));
+        boolean busy = st.getBoolean("busy", false);
         fetchButton.setEnabled(!busy);
         probeButton.setEnabled(!busy);
 
-        listView.removeAllViews();
-        List<Node> nodes = ProxyHost.snapshotNodes();
-        String locked = ProxyHost.lockedNodeKey();
+        ArrayList<String> keys = st.getStringArrayList("node_keys");
+        ArrayList<String> labels = st.getStringArrayList("node_labels");
+        ArrayList<String> infos = st.getStringArrayList("node_infos");
+        String locked = st.getString("locked_key", "");
 
-        if (nodes.isEmpty()) {
+        if (keys == null || keys.isEmpty()) {
             TextView empty = new TextView(getContext());
             empty.setTextSize(13f);
             empty.setPadding(0, dp(6), 0, dp(6));
@@ -168,34 +171,21 @@ public class LocalProxyNodePreference extends Preference {
             return;
         }
 
-        for (int i = 0; i < nodes.size(); i++) {
-            final Node n = nodes.get(i);
+        for (int i = 0; i < keys.size(); i++) {
+            final String key = keys.get(i);
+            String label = labels != null && i < labels.size() ? labels.get(i) : "";
+            String info = infos != null && i < infos.size() ? infos.get(i) : "";
             TextView row = new TextView(getContext());
             row.setTextSize(14f);
             row.setPadding(0, dp(10), 0, dp(10));
-            row.setText(describe(n) + (ProxyHost.key(n).equals(locked) ? "   ✓ 当前" : ""));
+            row.setText(label + "  " + info + (key.equals(locked) ? "   ✓ 当前" : ""));
             row.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
-                    ProxyHost.selectNode(n);
+                    LocalProxyClient.select(key);
                     render();
                 }
             });
             listView.addView(row);
         }
-    }
-
-    private String describe(Node n) {
-        StringBuilder sb = new StringBuilder();
-        sb.append(n.label());
-        if (!n.server.isEmpty()) sb.append("  ").append(n.server).append(':').append(n.port);
-        if (n.latency > 0) {
-            sb.append("  ").append(n.latency).append("ms");
-            if (!n.passed) sb.append(" · 隧道未通过");
-        } else if (n.latency < 0) {
-            sb.append("  TCP 不通");
-        } else {
-            sb.append("  未测");
-        }
-        return sb.toString();
     }
 }

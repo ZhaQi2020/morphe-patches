@@ -2721,11 +2721,11 @@ AVC (H.264)
   <string name="morphe_youtube_builtin_search_history_path">设置 &gt; 历史记录 &amp; 隐私 &gt; 暂停 / 清除搜索历史记录</string>
   <string name="morphe_youtube_builtin_search_history_does">暂停或清除您的搜索历史记录。</string>
   <string name="morphe_local_proxy_screen_title">内置代理</string>
-  <string name="morphe_local_proxy_screen_summary">在 App 内运行 VLESS(WS/TLS) 客户端，并自动停在延迟最低的节点上</string>
+  <string name="morphe_local_proxy_screen_summary">由 microG 提供的 VLESS(WS/TLS) 代理，监听 127.0.0.1:12310</string>
   <string name="morphe_local_proxy_enabled_title">启用内置代理</string>
   <string name="morphe_local_proxy_auto_refresh_24h_title">每 24 小时自动拉取订阅</string>
   <string name="morphe_local_proxy_auto_refresh_24h_summary">每隔 24 小时自动拉取一次订阅并重新测速。只更新节点列表，已锁定的节点仍在订阅里时不会更换</string>
-  <string name="morphe_local_proxy_enabled_summary">监听 127.0.0.1，Network proxy 要填同一个主机和端口</string>
+  <string name="morphe_local_proxy_enabled_summary">由 microG 监听 127.0.0.1:12310，Network proxy 要填 127.0.0.1 和 12310</string>
   <string name="morphe_local_proxy_sub_url_title">订阅地址</string>
   <string name="morphe_local_proxy_sub_url_summary">base64 或明文 VLESS 订阅。留空则使用补丁内置的地址</string>
   <string name="morphe_local_proxy_port_title">本地端口</string>

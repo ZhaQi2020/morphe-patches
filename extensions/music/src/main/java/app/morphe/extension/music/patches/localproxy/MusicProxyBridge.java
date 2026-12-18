@@ -1,12 +1,11 @@
 package app.morphe.extension.music.patches.localproxy;
 
-import app.morphe.extension.shared.localproxy.ProxyHost;
-import app.morphe.extension.shared.localproxy.ProxyLog;
+import app.morphe.extension.shared.localproxy.LocalProxyClient;
 import app.morphe.extension.shared.settings.SharedYouTubeSettings;
 
 /**
- * YouTube Music 侧的入口：把 App 自己的「代理使用 HTTPS」开关交给共享的 ProxyHost，
- * 然后再启动本地代理。共享模块里没有 App 专属的 Settings 类，所以用回调注入。
+ * YouTube Music 启动入口：关闭「代理使用 HTTPS」开关并唤醒 microG 里的内置代理。
+ * 代理本体已完全移到 microG，App 内不再监听任何端口。
  */
 public final class MusicProxyBridge {
 
@@ -14,19 +13,12 @@ public final class MusicProxyBridge {
     }
 
     public static void start() {
-        ProxyHost.setHttpsFixer(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    if (SharedYouTubeSettings.PROXY_HTTPS.get()) {
-                        SharedYouTubeSettings.PROXY_HTTPS.save(false);
-                        ProxyLog.i("已关闭「代理使用 HTTPS」（内置代理是明文 HTTP）。若本次仍连不上，重启一次 App 生效。");
-                    }
-                } catch (Throwable t) {
-                    ProxyLog.w("读取代理 HTTPS 开关失败: " + t);
-                }
+        try {
+            if (SharedYouTubeSettings.PROXY_HTTPS.get()) {
+                SharedYouTubeSettings.PROXY_HTTPS.save(false);
             }
-        });
-        ProxyHost.start();
+        } catch (Throwable ignored) {
+        }
+        LocalProxyClient.warmUp();
     }
 }
