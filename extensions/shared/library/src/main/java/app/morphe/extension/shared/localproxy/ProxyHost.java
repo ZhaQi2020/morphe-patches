@@ -45,6 +45,9 @@ public final class ProxyHost {
     private static final int FAIL_COUNT = 8;
     private static final long FAIL_WINDOW_MS = 2L * 60L * 1000L;
 
+    /** 自动拉取订阅的周期：24 小时。 */
+    private static final long AUTO_REFRESH_INTERVAL_MS = 24L * 60L * 60L * 1000L;
+
     private static final Object LOCK = new Object();
 
     private static volatile VlessServer server;
@@ -179,6 +182,7 @@ public final class ProxyHost {
             return;
         }
         probing = true;
+        LocalProxySettings.LAST_REFRESH_TIME.save(System.currentTimeMillis());
         lastAction = "正在拉取订阅并测速…";
         new Thread(new Runnable() {
             public void run() {
@@ -377,6 +381,9 @@ public final class ProxyHost {
             // 回收三分钟没有任何字节读写的隧道，把名额还回来
             s.closeIdle(ProxyConfig.TUNNEL_IDLE_MS);
 
+            // 每 24 小时自动拉取一次订阅（设置里可关闭）。只更新节点列表，不动已锁定的节点。
+            maybeAutoRefresh();
+
             // 只统计、只提示，绝不换节点。换出口 IP 会被目标站当成异地登录，
             // 必须由用户自己决定什么时候换。
             int now = s.tunnelFailures;
@@ -398,6 +405,28 @@ public final class ProxyHost {
                 }
             }
         }
+    }
+
+    /**
+     * 每 24 小时自动拉取一次订阅（由 monitor 每 10s 巡检时调用）。
+     * 拉取完成后 applyAfterProbe 只在锁定节点从订阅里消失时才会切换节点，
+     * 锁定节点还在订阅里就保持原样，不会改变出口 IP。
+     */
+    private static void maybeAutoRefresh() {
+        if (!LocalProxySettings.AUTO_REFRESH_24H.get()) return;
+        long now = System.currentTimeMillis();
+        long last = LocalProxySettings.LAST_REFRESH_TIME.get();
+        if (last <= 0L) {
+            // 第一次运行：只记下起点，24 小时后才拉第一次
+            LocalProxySettings.LAST_REFRESH_TIME.save(now);
+            return;
+        }
+        if (now - last < AUTO_REFRESH_INTERVAL_MS) return;
+        if (probing) return; // 正在拉取或测速，等下一轮巡检
+        ProxyLog.i("距上次拉取订阅已满 24 小时，自动刷新");
+        LocalProxySettings.LAST_REFRESH_TIME.save(now);
+        lastAction = "每 24 小时自动刷新订阅…";
+        fetchSubscriptionAsync(null);
     }
 
     /**

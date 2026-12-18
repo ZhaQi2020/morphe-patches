@@ -13,8 +13,6 @@ import app.morphe.patches.music.misc.settings.PreferenceScreen
 import app.morphe.patches.music.misc.settings.settingsPatch
 import app.morphe.patches.shared.misc.settings.preference.InputType
 import app.morphe.patches.shared.misc.settings.preference.NonInteractivePreference
-import app.morphe.patches.shared.misc.settings.preference.PreferenceScreenPreference
-import app.morphe.patches.shared.misc.settings.preference.PreferenceScreenPreference.Sorting
 import app.morphe.patches.shared.misc.settings.preference.SwitchPreference
 import app.morphe.patches.shared.misc.settings.preference.TextPreference
 import app.morphe.patches.music.shared.Constants.COMPATIBILITY_YOUTUBE_MUSIC
@@ -41,35 +39,29 @@ val localProxyHostPatch = patch(
     )
 
     execute {
-        // 设置 → 更多 → 内置代理：只在这里加，避免和 Network proxy 重复注入同一批偏好。
-        PreferenceScreen.MISC.addPreferences(
-            PreferenceScreenPreference(
-                key = "morphe_local_proxy_screen",
-                titleKey = "morphe_local_proxy_screen_title",
-                sorting = Sorting.UNSORTED,
-                preferences = setOf(
-                    SwitchPreference("morphe_local_proxy_enabled", summary = true),
-                    TextPreference(
-                        key = "morphe_local_proxy_sub_url",
-                        inputType = InputType.TEXT_MULTI_LINE,
-                        tag = "app.morphe.extension.shared.settings.preference.ResettableEditTextPreference"
-                    ),
-                    TextPreference(
-                        key = "morphe_local_proxy_port",
-                        inputType = InputType.NUMBER,
-                        tag = "app.morphe.extension.shared.settings.preference.ResettableEditTextPreference"
-                    ),
-                    NonInteractivePreference(
-                        key = "morphe_local_proxy_status",
-                        selectable = true,
-                        tag = "app.morphe.extension.shared.localproxy.LocalProxyStatusPreference"
-                    ),
-                    NonInteractivePreference(
-                        key = "morphe_local_proxy_nodes",
-                        selectable = true,
-                        tag = "app.morphe.extension.shared.localproxy.LocalProxyNodePreference"
-                    ),
-                )
+        // 设置一级菜单 → 内置代理：直接挂在一级屏上，不再藏在「更多/高级」里。
+        PreferenceScreen.LOCAL_PROXY.addPreferences(
+            SwitchPreference("morphe_local_proxy_enabled", summary = true),
+            SwitchPreference("morphe_local_proxy_auto_refresh_24h", summary = true),
+            TextPreference(
+                key = "morphe_local_proxy_sub_url",
+                inputType = InputType.TEXT_MULTI_LINE,
+                tag = "app.morphe.extension.shared.settings.preference.ResettableEditTextPreference"
+            ),
+            TextPreference(
+                key = "morphe_local_proxy_port",
+                inputType = InputType.NUMBER,
+                tag = "app.morphe.extension.shared.settings.preference.ResettableEditTextPreference"
+            ),
+            NonInteractivePreference(
+                key = "morphe_local_proxy_status",
+                selectable = true,
+                tag = "app.morphe.extension.shared.localproxy.LocalProxyStatusPreference"
+            ),
+            NonInteractivePreference(
+                key = "morphe_local_proxy_nodes",
+                selectable = true,
+                tag = "app.morphe.extension.shared.localproxy.LocalProxyNodePreference"
             )
         )
 

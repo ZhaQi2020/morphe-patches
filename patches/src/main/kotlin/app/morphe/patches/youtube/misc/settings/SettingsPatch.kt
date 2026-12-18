@@ -606,6 +606,11 @@ object PreferenceScreen : BasePreferenceScreen(
         icon = "privacy",
         group = APP
     )
+    val LOCAL_PROXY = rootScreen(
+        key = "morphe_local_proxy_screen",
+        icon = "localproxy",
+        group = APP
+    )
     val MORPHE_SETTINGS = rootScreen(
         key = "morphe_morphe_settings_screen",
         icon = "morphe",

@@ -4,6 +4,7 @@ import static app.morphe.extension.shared.settings.Setting.parent;
 
 import app.morphe.extension.shared.settings.BooleanSetting;
 import app.morphe.extension.shared.settings.IntegerSetting;
+import app.morphe.extension.shared.settings.LongSetting;
 import app.morphe.extension.shared.settings.StringSetting;
 
 /**
@@ -24,10 +25,20 @@ public final class LocalProxySettings {
     public static final IntegerSetting PORT =
             new IntegerSetting("morphe_local_proxy_port", 7890, true, parent(ENABLED));
 
-    /** 打开后恢复旧行为：定时拉订阅并重选最快节点。默认关闭，避免出口 IP 频繁变化。 */
     /** 锁定节点的身份 `server:port:uuid`。空表示尚未锁定，由测速结果决定。 */
     public static final StringSetting LOCKED_NODE =
             new StringSetting("morphe_local_proxy_locked_node", "", true, parent(ENABLED));
+
+    /**
+     * 每 24 小时自动拉取一次订阅并测速。只更新节点列表：已锁定的节点仍在订阅里时
+     * 不会换节点（applyAfterProbe 只会在锁定节点从订阅里消失时才切换）。
+     */
+    public static final BooleanSetting AUTO_REFRESH_24H =
+            new BooleanSetting("morphe_local_proxy_auto_refresh_24h", Boolean.TRUE, false, parent(ENABLED));
+
+    /** 上次拉取订阅的时间（epoch ms），用于计算 24 小时周期。0 表示还没记录过。 */
+    public static final LongSetting LAST_REFRESH_TIME =
+            new LongSetting("morphe_local_proxy_last_refresh_time", 0L, false);
 
     private LocalProxySettings() {
     }
